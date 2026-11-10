@@ -82,7 +82,7 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 - Mac smoke test: `python -m src.train --method dpo --smoke` (uses `data_smoke/`, which comes from `python -m src.data --n_train 64 --n_val 16 --n_eval 16 --out_dir data_smoke`)
 - Eval only: `python -m src.evaluate --policy <dir or HF name> --run_name <name>`
 - KL validity check (every new machine): `python -m scripts.check_generation`
-- Git: commit + push at milestones (after smoke tests pass and the subagent review is applied).
+- Git: work on the `mac` branch (not `main`) when on the Mac. Commit + push at milestones (after smoke tests pass and the subagent review is applied).
 
 ## Code layout
 ```

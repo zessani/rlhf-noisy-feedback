@@ -46,6 +46,7 @@ Total: 7 noise settings × 3 methods × 3 seeds = 63 runs (+ 21 reward models, s
   - KL from base: mean over replies of Σ_t [log π(y_t | ·) − log π_ref(y_t | ·)], computed on the policy's own samples.
     - **EOS mask:** generation blocks EOS, so both policy and reference log-probs are computed with the EOS logit set to −inf (the distribution we actually sample from). Same mask in PPO's per-token KL.
     - `scripts/check_generation.py` verifies our log-probs match `generate()` exactly (error < 1e-2 nats; observed ~1e-4). Rerun it on every new machine.
+    - Reference value (lab PC, full 500 eval prompts): KL(`gpt2` ‖ `gpt2-imdb`) = **15.3** (15.27 ± 0.51 nats). The ~18–19 from the Mac smoke test was a 16-prompt estimate; use 15.3.
   - RM score on the same replies (PPO / GRPO).
     - When building the RM: make `load_reward_model` in `src/evaluate.py` tokenize exactly like RM training did (padding side, whether EOS is appended).
     - Reward hacking gap (approved in principle, finalize when building the RM): RM scores have an arbitrary scale, so standardize RM score using the base model's eval replies, then compare how far RM score and clean score each moved from base.
@@ -84,6 +85,7 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 - Eval only: `python -m src.evaluate --policy <dir or HF name> --run_name <name>`
 - KL validity check (every new machine): `python -m scripts.check_generation`
 - Git: work on the `mac` branch (not `main`) when on the Mac, and on the `lab-pc` branch when on the lab PC. Commit + push at milestones (after smoke tests pass and the subagent review is applied).
+  - Merging: only the Mac merges into `main`, always fast-forward only (`git merge --ff-only`). The lab PC pushes to `lab-pc` after rebasing on the latest `main`; the Mac fast-forwards `main` to it, pushes, then fast-forwards `mac` to `main`.
 
 ## Code layout
 ```

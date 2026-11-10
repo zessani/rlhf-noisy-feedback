@@ -62,7 +62,7 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 
 ## Hardware
 - Dev: MacBook Air M5, MPS. Only code + tiny smoke tests.
-- Main runs: lab PC, RTX 5060 (8 GB), WSL2 Ubuntu, PyTorch cu128. bf16 for training, small batches + grad accumulation, tmux. Never two GPU jobs at once.
+- Main runs: lab PC, RTX 5060 (8 GB), WSL2 Ubuntu 26.04, PyTorch 2.15.0+cu132. bf16 for training, small batches + grad accumulation, tmux. Never two GPU jobs at once.
 - Pairs and eval numbers that go in the report come from the lab PC (sampling differs between MPS and CUDA).
 
 ## Environment
@@ -71,7 +71,8 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
   - Lab PC (very new Ubuntu): `uv python install 3.13`, then make the venv with that interpreter.
 - torch 2.15.0 is installed separately per machine (not in requirements.txt):
   - Mac: `pip install torch==2.15.0`
-  - Lab PC: `pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu128`
+  - Lab PC: `pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132`
+    (cu128 stops at torch 2.11.0; cu132 is the CUDA index with 2.15.0. Lab PC driver supports CUDA 13.3.)
 - Then `pip install -r requirements-dev.txt` (runtime deps + pinned dev tools: pytest, ruff).
 
 ## Commands

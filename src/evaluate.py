@@ -214,7 +214,7 @@ def evaluate(
     cfg: dict,
     reward_model_path: str | None = None,
     n_prompts: int | None = None,
-    eval_prompts_path: str | None = None,
+    eval_prompts_path: str | Path | None = None,
 ) -> tuple[dict, list[dict]]:
     """Generate replies on the eval prompts and compute every metric.
 
@@ -271,6 +271,20 @@ def evaluate(
     return metrics, rows
 
 
+def save_eval_results(out_dir: Path, metrics: dict, rows: list[dict]) -> None:
+    """Write eval_metrics.json and eval_generations.jsonl into out_dir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with open(out_dir / "eval_metrics.json", "w") as f:
+        json.dump(metrics, f, indent=2)
+    write_jsonl(out_dir / "eval_generations.jsonl", rows)
+
+
+def print_summary(metrics: dict) -> None:
+    """Print the headline eval numbers."""
+    summary_keys = ["n_prompts", "clean_reward_mean", "clean_reward_se", "kl_mean", "rm_score_mean"]
+    print(json.dumps({k: metrics[k] for k in summary_keys}, indent=2))
+
+
 def main() -> None:
     """Evaluate one policy and write eval_metrics.json + eval_generations.jsonl to results/<run_name>/."""
     parser = argparse.ArgumentParser()
@@ -285,14 +299,8 @@ def main() -> None:
     cfg = load_config(args.config)
     metrics, rows = evaluate(args.policy, cfg, args.reward_model, args.n_prompts, args.eval_prompts)
 
-    out_dir = Path(cfg["results_dir"]) / args.run_name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with open(out_dir / "eval_metrics.json", "w") as f:
-        json.dump(metrics, f, indent=2)
-    write_jsonl(out_dir / "eval_generations.jsonl", rows)
-
-    summary_keys = ["n_prompts", "clean_reward_mean", "clean_reward_se", "kl_mean", "rm_score_mean"]
-    print(json.dumps({k: metrics[k] for k in summary_keys}, indent=2))
+    save_eval_results(Path(cfg["results_dir"]) / args.run_name, metrics, rows)
+    print_summary(metrics)
 
 
 if __name__ == "__main__":

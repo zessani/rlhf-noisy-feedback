@@ -25,6 +25,8 @@ Does the answer change when the noise is realistic (patterned) instead of random
   - GRPO: same reward model, TRL `GRPOTrainer`.
     - Later idea (not now): once PPO works, implement GRPO in the same loop for a fairer comparison.
   - DPO: TRL `DPOTrainer` on the (noisy) pairs. Also a from-scratch DPO loss, checked against TRL.
+    - TRL 1.17.1 always appends EOS to chosen/rejected (no option to disable). Our replies are cut mid-text and eval blocks EOS, so `src/train.py` strips that trailing EOS from the tokenized dataset after building the trainer (verified: 0 EOS tokens in completion masks of real batches). Keep `precompute_ref_log_probs=False`, since that would run before the strip. The from-scratch DPO must match this (no EOS).
+    - Hyperparameters in `configs/dpo.yaml` are initial guesses: tune once at 0% noise on the lab PC, then freeze for every noise setting.
   - Upper bound: PPO with the judge itself as the reward (no RM).
 - Reward model: GPT-2-small sequence classifier (`num_labels=1`) **initialized from `gpt2`, never from the judge**. Same tokenizer as the policy.
 
@@ -70,7 +72,17 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 - torch 2.15.0 is installed separately per machine (not in requirements.txt):
   - Mac: `pip install torch==2.15.0`
   - Lab PC: `pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu128`
-- Then `pip install -r requirements.txt`.
+- Then `pip install -r requirements-dev.txt` (runtime deps + pinned dev tools: pytest, ruff).
+
+## Commands
+- Tests: `python -m pytest -q`
+- Lint + format: `ruff check --fix . && ruff format .`
+- Build data (lab PC): `python -m src.data`
+- Train + eval one run: `python -m src.train --method dpo [--seed 1] [--noise_type random --noise_rate 0.1]`
+- Mac smoke test: `python -m src.train --method dpo --smoke` (uses `data_smoke/`, which comes from `python -m src.data --n_train 64 --n_val 16 --n_eval 16 --out_dir data_smoke`)
+- Eval only: `python -m src.evaluate --policy <dir or HF name> --run_name <name>`
+- KL validity check (every new machine): `python -m scripts.check_generation`
+- Git: commit + push at milestones (after smoke tests pass and the subagent review is applied).
 
 ## Code layout
 ```

@@ -28,6 +28,16 @@ sampling:
   top_p: 1.0
 
 results_dir: results       # one subfolder per run: metrics JSON + eval generations
+checkpoints_dir: checkpoints
+wandb_project: rlhf-noisy-feedback
+report_to: wandb
+
+# Used only with `python -m src.train --smoke` on the Mac: tiny data, a few steps, no W&B.
+smoke:
+  data_dir: data_smoke
+  max_steps: 3
+  n_eval_prompts: 16
+  report_to: none
 
 eval:
   seed: 1234

@@ -1,0 +1,17 @@
+# DPO run. Override noise_type / noise_rate / seed from the command line in the sweep.
+method: dpo
+noise_type: none
+noise_rate: 0.0
+seed: 0
+
+# Initial guesses, to be tuned once at 0% noise on the lab PC and then frozen for all noise settings.
+dpo:
+  beta: 0.1                     # KL strength: higher = stay closer to the reference model
+  learning_rate: 5.0e-6
+  num_train_epochs: 2
+  per_device_train_batch_size: 16
+  gradient_accumulation_steps: 4   # effective batch = 64 pairs
+  warmup_steps: 0.1             # a float in [0, 1) means a fraction of total steps (transformers 5)
+  lr_scheduler_type: cosine
+  max_length: 128               # prompt (<= ~20 tokens) + reply (<= 60 tokens) always fits
+  logging_steps: 5

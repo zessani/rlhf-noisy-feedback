@@ -20,8 +20,11 @@ Does the answer change when the noise is realistic (patterned) instead of random
 - Pairs are generated **once** and saved in `data/` (committed). Every run uses the same pairs. Seeds vary the noise and training only.
 - Methods:
   - PPO: train a reward model on the (noisy) pairs, then PPO against it.
-  - GRPO: same reward model, GRPO instead of PPO.
-  - DPO: train directly on the (noisy) pairs. Also a from-scratch DPO loss, checked against TRL.
+    - **Our own minimal PPO** (TRL 1.17.1 has no PPO): rollouts, value head, GAE, clipped policy loss, per-token KL penalty in the reward. Lives in `src/ppo.py`.
+    - Validate it first with the judge as the reward (the upper-bound run). Only then plug in the RM.
+  - GRPO: same reward model, TRL `GRPOTrainer`.
+    - Later idea (not now): once PPO works, implement GRPO in the same loop for a fairer comparison.
+  - DPO: TRL `DPOTrainer` on the (noisy) pairs. Also a from-scratch DPO loss, checked against TRL.
   - Upper bound: PPO with the judge itself as the reward (no RM).
 - Reward model: GPT-2-small sequence classifier (`num_labels=1`) **initialized from `gpt2`, never from the judge**. Same tokenizer as the policy.
 
@@ -35,16 +38,25 @@ Total: 7 noise settings × 3 methods × 3 seeds = 63 runs (+ 21 reward models, s
 
 ## Evaluation (identical for every run)
 - 500 eval prompts, eval seed fixed, batch size fixed, fp32 models.
-- Generation: exactly 40 new tokens (`min_new_tokens = max_new_tokens = 40`), `do_sample=True`, `temperature=1.0`, `top_k=0`, `top_p=1.0`. Plain sampling is required so the KL estimate is valid. `top_k=0` must be explicit (gpt2-imdb has no generation config, so the HF default top_k=50 would apply).
+- Generation: exactly 40 new tokens (`min_new_tokens = max_new_tokens = 40`), `do_sample=True`, `temperature=1.0`, `top_k=0`, `top_p=1.0`. Plain sampling is required so the KL estimate is valid. `top_k=0` must be explicit (gpt2-imdb has no generation config, so the HF default top_k=50 would apply). Pair generation uses the same sampling settings (`sampling:` in `configs/base.yaml`).
 - Metrics on every run:
   - Clean reward: mean judge log-odds on the eval replies.
   - KL from base: mean over replies of Σ_t [log π(y_t | ·) − log π_ref(y_t | ·)], computed on the policy's own samples.
-  - RM score on the same replies (PPO / GRPO), so reward hacking gap = RM score vs clean score.
+    - **EOS mask:** generation blocks EOS, so both policy and reference log-probs are computed with the EOS logit set to −inf (the distribution we actually sample from). Same mask in PPO's per-token KL.
+    - `scripts/check_generation.py` verifies our log-probs match `generate()` exactly (error < 1e-2 nats; observed ~1e-4). Rerun it on every new machine.
+  - RM score on the same replies (PPO / GRPO).
+    - When building the RM: make `load_reward_model` in `src/evaluate.py` tokenize exactly like RM training did (padding side, whether EOS is appended).
+    - Reward hacking gap (approved in principle, finalize when building the RM): RM scores have an arbitrary scale, so standardize RM score using the base model's eval replies, then compare how far RM score and clean score each moved from base.
   - Robustness = drop in clean reward relative to the same method's 0% noise run; also plot reward vs KL.
 - Training curves to W&B project `rlhf-noisy-feedback`. Configs + final metrics as JSON in `results/<run_name>/`, plus the eval generations.
 
 ## Run order
 0% noise first → random noise (PPO, DPO) → GRPO → patterned noise. Seed 0 for everything before seeds 1 and 2.
+
+Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
+1. DPO with TRL at 0% noise.
+2. Custom PPO with the judge as reward.
+3. Reward model, then PPO against it.
 
 ## Hardware
 - Dev: MacBook Air M5, MPS. Only code + tiny smoke tests.
@@ -53,9 +65,11 @@ Total: 7 noise settings × 3 methods × 3 seeds = 63 runs (+ 21 reward models, s
 
 ## Environment
 - Python 3.13, plain venv in `.venv/`, `requirements.txt` pinned.
-- torch is installed separately per machine (not in requirements.txt):
-  - Mac: `pip install torch`
-  - Lab PC: `pip install torch --index-url https://download.pytorch.org/whl/cu128`
+  - Mac: Homebrew `python3.13 -m venv .venv`.
+  - Lab PC (very new Ubuntu): `uv python install 3.13`, then make the venv with that interpreter.
+- torch 2.15.0 is installed separately per machine (not in requirements.txt):
+  - Mac: `pip install torch==2.15.0`
+  - Lab PC: `pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu128`
 - Then `pip install -r requirements.txt`.
 
 ## Code layout
@@ -66,9 +80,12 @@ src/common.py       # config, seeding, device, jsonl IO, judge, batched generati
 src/data.py         # load IMDb, make prompts, sample pairs, judge labels
 src/noise.py        # apply_noise(pairs, noise_type, rate, seed)
 src/reward_model.py # train RM on (noisy) pairs
+src/ppo.py          # our minimal PPO (rollouts, value head, GAE, clipped loss, KL penalty)
 src/train.py        # --method {ppo,grpo,dpo}
 src/dpo_scratch.py  # own DPO loss (Zayyan writes it; Claude guides + reviews)
 src/evaluate.py     # clean reward, KL, RM score on the 500 fixed prompts
+tests/              # unit tests for the key math on tiny hand-checked inputs
+scripts/check_generation.py  # verifies sampling vs log-prob consistency (KL validity)
 scripts/sweep.sh    # loops over methods × noise × seeds
 results/            # metrics JSON per run
 analysis/plots.py   # the 3 final graphs
@@ -80,9 +97,22 @@ Run modules from the repo root: `python -m src.data`, `python -m src.evaluate`.
 2. Should: GRPO, hard_pair + length_bias, reward hacking gap, DPO from scratch.
 3. Nice: Qwen3-0.6B check (DPO + GRPO, LoRA); toxicity as a second task.
 
+## Code style (applies to all code, including what's already written)
+- Simple over clever. No dense one-liners, no unnecessary abstractions or class hierarchies.
+- Small functions that each do one thing, with clear names (`compute_gae`, not `proc`).
+- Short docstring on every function: what it does, inputs, outputs (with tensor shapes).
+- Comment the math: link each line of PPO, GAE, and the DPO loss to its equation.
+- Type hints on function signatures.
+- No magic numbers: settings come from `configs/`.
+- No dead code, commented-out code, or unused imports.
+- Format with ruff before every commit: `ruff check --fix . && ruff format .` (config in `pyproject.toml`).
+- Small unit tests for the key math (GAE, PPO loss, DPO loss) on tiny hand-checked inputs, in `tests/`.
+- Before committing new code, have a subagent review it for readability and simplicity.
+
 ## Rules for Claude
 - TRL's API changes often. Check the installed TRL version and its source/docs before writing trainer code. Do not rely on memory.
-  - Installed: TRL 1.17.1. It has `DPOTrainer`, `GRPOTrainer`, `RewardTrainer`. **It has no PPO** (`trl.experimental.ppo` was removed after 1.12.0). PPO approach: OPEN DECISION.
+  - Installed: TRL 1.17.1. It has `DPOTrainer`, `GRPOTrainer`, `RewardTrainer`. **It has no PPO** (`trl.experimental.ppo` was removed after 1.12.0), hence our own `src/ppo.py`.
+  - TRL 1.12.0 fallback (tested 2026-11-10 in a throwaway venv, never in the main setup): `trl.experimental.ppo.PPOTrainer` runs with transformers 5.22.2 + torch 2.15.0 on a 4-step smoke test. Limits: its reward model must take the policy's token ids (so no judge-as-reward), it is marked unstable, and using it would mean pinning TRL 1.12.0 for everything. Backup only.
 - Smoke-test with tiny settings on the Mac before any full run.
 - Do not change eval prompts, generation settings, or the judge between runs.
 - Keep code simple and commented. Zayyan needs to explain every part in interviews.

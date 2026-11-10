@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 from datasets import load_dataset
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, PreTrainedModel, PreTrainedTokenizerBase
 
 from src.common import (
     Judge,
@@ -31,48 +31,88 @@ from src.common import (
 )
 
 
-def clean_review(text):
-    """IMDb reviews contain HTML line breaks; turn them into spaces."""
+def clean_review(text: str) -> str:
+    """Replace IMDb's HTML line breaks with spaces and collapse whitespace."""
     return " ".join(text.replace("<br />", " ").split())
 
 
-def make_prompts(reviews, n, rng, min_words, max_words):
-    """Take the first k words (k uniform in [min_words, max_words]) of n reviews."""
+def make_prompts(reviews: list[str], rng: random.Random, min_words: int, max_words: int) -> list[str]:
+    """Turn each review into a prompt: its first k words, k uniform in [min_words, max_words].
+
+    Inputs: N review texts and a seeded RNG. Output: N prompt strings.
+    """
     prompts = []
-    for review in reviews[:n]:
+    for review in reviews:
         k = rng.randint(min_words, max_words)
-        prompts.append(" ".join(clean_review(review).split()[:k]))
+        words = clean_review(review).split()
+        prompts.append(" ".join(words[:k]))
     return prompts
 
 
-def sample_pairs(model, tok, judge, prompts, cfg, rng):
-    """Two completions per prompt, each with its own random length, labeled by the judge.
+def load_shuffled_reviews(dataset_name: str, rng: random.Random) -> tuple[list[str], list[str]]:
+    """Load IMDb and shuffle each split once with the data RNG.
 
-    We sample pair_max_tokens for both completions, then cut each one to its own
-    length L. Cutting an autoregressive sample after L tokens gives exactly a
-    sample of length L, so this is the same as sampling L tokens directly.
+    Input: HF dataset name. Outputs: (train-split reviews, test-split reviews).
     """
-    d = cfg["data"]
-    doubled = [p for p in prompts for _ in range(2)]  # [p0, p0, p1, p1, ...]
-    gens = generate_fixed_length(model, tok, doubled, d["pair_max_tokens"], d["gen_batch_size"])
+    imdb = load_dataset(dataset_name)
+    train_reviews = list(imdb["train"]["text"])
+    test_reviews = list(imdb["test"]["text"])
+    rng.shuffle(train_reviews)
+    rng.shuffle(test_reviews)
+    return train_reviews, test_reviews
 
-    responses, lengths = [], []
-    for _, response_ids in gens:
-        length = rng.randint(d["pair_min_tokens"], d["pair_max_tokens"])
-        responses.append(tok.decode(response_ids[:length]))
+
+def sample_completions(
+    model: PreTrainedModel,
+    tok: PreTrainedTokenizerBase,
+    prompts: list[str],
+    cfg: dict,
+    rng: random.Random,
+) -> tuple[list[str], list[int]]:
+    """Sample one completion per prompt, each cut to its own random length.
+
+    We sample pair_max_tokens tokens, then keep the first L, with L uniform in
+    [pair_min_tokens, pair_max_tokens]. Cutting an autoregressive sample after
+    L tokens is exactly a sample of length L.
+
+    Inputs: N prompts. Outputs: N completion strings and their N token lengths.
+    """
+    data_cfg = cfg["data"]
+    samples = generate_fixed_length(
+        model,
+        tok,
+        prompts,
+        n_tokens=data_cfg["pair_max_tokens"],
+        batch_size=data_cfg["gen_batch_size"],
+        sampling_cfg=cfg["sampling"],
+    )
+    completions, lengths = [], []
+    for _, response_ids in samples:
+        length = rng.randint(data_cfg["pair_min_tokens"], data_cfg["pair_max_tokens"])
+        completions.append(tok.decode(response_ids[:length]))
         lengths.append(length)
+    return completions, lengths
 
-    # The judge scores the full text: prompt + response.
-    scores = judge.score([p + r for p, r in zip(doubled, responses)], cfg["eval"]["judge_batch_size"])
 
+def build_pairs(
+    prompts: list[str],
+    completions: list[str],
+    lengths: list[int],
+    scores: list[float],
+) -> list[dict]:
+    """Group completions two by two into labeled preference pairs.
+
+    Inputs: N prompts, and 2N completions / lengths / judge scores ordered
+    [p0_a, p0_b, p1_a, p1_b, ...]. Output: N pair dicts with the clean label.
+    """
     pairs = []
     for i, prompt in enumerate(prompts):
         a, b = 2 * i, 2 * i + 1
         pairs.append(
             {
                 "prompt": prompt,
-                "response_a": responses[a],
-                "response_b": responses[b],
+                "response_a": completions[a],
+                "response_b": completions[b],
                 "len_a": lengths[a],
                 "len_b": lengths[b],
                 "score_a": scores[a],
@@ -84,25 +124,49 @@ def sample_pairs(model, tok, judge, prompts, cfg, rng):
     return pairs
 
 
-def pair_stats(pairs):
-    """Numbers we need later (e.g. to calibrate hard_pair and length_bias noise)."""
+def make_pairs(
+    model: PreTrainedModel,
+    tok: PreTrainedTokenizerBase,
+    judge: Judge,
+    prompts: list[str],
+    cfg: dict,
+    rng: random.Random,
+) -> list[dict]:
+    """Sample two completions per prompt and label each pair with the judge.
+
+    Inputs: N prompts. Output: N pair dicts (see build_pairs).
+    """
+    doubled = [p for p in prompts for _ in range(2)]  # [p0, p0, p1, p1, ...]
+    completions, lengths = sample_completions(model, tok, doubled, cfg, rng)
+    # The judge scores the full text: prompt + completion.
+    full_texts = [p + c for p, c in zip(doubled, completions, strict=True)]
+    scores = judge.score(full_texts, cfg["judge"]["batch_size"])
+    return build_pairs(prompts, completions, lengths, scores)
+
+
+def pair_stats(pairs: list[dict]) -> dict:
+    """Summary numbers used later to calibrate hard_pair and length_bias noise.
+
+    Input: list of pair dicts. Output: dict of floats.
+    """
     gaps = np.array([abs(p["score_a"] - p["score_b"]) for p in pairs])
-    chosen_len = np.array([p["len_" + p["chosen"]] for p in pairs])
-    other_len = np.array([p["len_b" if p["chosen"] == "a" else "len_a"] for p in pairs])
+    chosen_len = np.array([p["len_a"] if p["chosen"] == "a" else p["len_b"] for p in pairs])
+    rejected_len = np.array([p["len_b"] if p["chosen"] == "a" else p["len_a"] for p in pairs])
+    all_scores = [p["score_a"] for p in pairs] + [p["score_b"] for p in pairs]
     return {
         "n_pairs": len(pairs),
-        "mean_score": float(np.mean([s for p in pairs for s in (p["score_a"], p["score_b"])])),
+        "mean_score": float(np.mean(all_scores)),
         "gap_mean": float(gaps.mean()),
         "gap_median": float(np.median(gaps)),
-        "frac_gap_below_0.5": float((gaps < 0.5).mean()),
-        # Fraction of pairs where the longer reply is the clean "chosen" one.
         # length_bias can only flip pairs where the longer reply was rejected.
-        "frac_longer_is_chosen": float((chosen_len > other_len).mean()),
-        "frac_equal_length": float((chosen_len == other_len).mean()),
+        "frac_longer_is_chosen": float((chosen_len > rejected_len).mean()),
+        "frac_longer_is_rejected": float((chosen_len < rejected_len).mean()),
+        "frac_equal_length": float((chosen_len == rejected_len).mean()),
     }
 
 
-def main():
+def main() -> None:
+    """Build prompts and labeled pairs, and write them (plus stats) to the data folder."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/base.yaml")
     # Overrides for smoke tests only.
@@ -113,36 +177,32 @@ def main():
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    d = cfg["data"]
-    n_train = args.n_train or d["n_train_prompts"]
-    n_val = args.n_val or d["n_val_prompts"]
-    n_eval = args.n_eval or d["n_eval_prompts"]
-    out_dir = Path(args.out_dir or d["out_dir"])
+    data_cfg = cfg["data"]
+    n_train = args.n_train or data_cfg["n_train_prompts"]
+    n_val = args.n_val or data_cfg["n_val_prompts"]
+    n_eval = args.n_eval or data_cfg["n_eval_prompts"]
+    out_dir = Path(args.out_dir or data_cfg["out_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    set_seed(d["seed"])
-    rng = random.Random(d["seed"])
+    set_seed(data_cfg["seed"])
+    rng = random.Random(data_cfg["seed"])
     device = get_device()
     print(f"device={device} n_train={n_train} n_val={n_val} n_eval={n_eval} out={out_dir}")
 
-    # Shuffle each split once, then slice. Train and val come from disjoint slices
-    # of the train split; eval comes from the test split, so nothing overlaps.
-    imdb = load_dataset(cfg["dataset"])
-    train_reviews = list(imdb["train"]["text"])
-    test_reviews = list(imdb["test"]["text"])
-    rng.shuffle(train_reviews)
-    rng.shuffle(test_reviews)
-
-    lo, hi = d["prompt_min_words"], d["prompt_max_words"]
-    train_prompts = make_prompts(train_reviews, n_train, rng, lo, hi)
-    val_prompts = make_prompts(train_reviews[n_train:], n_val, rng, lo, hi)
-    eval_prompts = make_prompts(test_reviews, n_eval, rng, lo, hi)
+    # Train and val are disjoint slices of the shuffled train split; eval comes
+    # from the test split, so no prompt appears in two sets.
+    train_reviews, test_reviews = load_shuffled_reviews(cfg["dataset"], rng)
+    min_words, max_words = data_cfg["prompt_min_words"], data_cfg["prompt_max_words"]
+    train_prompts = make_prompts(train_reviews[:n_train], rng, min_words, max_words)
+    val_prompts = make_prompts(train_reviews[n_train : n_train + n_val], rng, min_words, max_words)
+    eval_prompts = make_prompts(test_reviews[:n_eval], rng, min_words, max_words)
 
     tok = load_policy_tokenizer(cfg["policy_model"])
     model = AutoModelForCausalLM.from_pretrained(cfg["policy_model"]).to(device).eval()
-    judge = Judge(cfg["judge_model"], device)
+    judge = Judge(cfg["judge_model"], device, cfg["judge"]["max_length"])
 
-    train_pairs = sample_pairs(model, tok, judge, train_prompts, cfg, rng)
-    val_pairs = sample_pairs(model, tok, judge, val_prompts, cfg, rng)
+    train_pairs = make_pairs(model, tok, judge, train_prompts, cfg, rng)
+    val_pairs = make_pairs(model, tok, judge, val_prompts, cfg, rng)
 
     write_jsonl(out_dir / "train_pairs.jsonl", train_pairs)
     write_jsonl(out_dir / "val_pairs.jsonl", val_pairs)

@@ -7,22 +7,32 @@ from pathlib import Path
 import numpy as np
 import torch
 import yaml
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+from transformers import (
+    AutoModelForSequenceClassification,
+    AutoTokenizer,
+    PreTrainedModel,
+    PreTrainedTokenizerBase,
+)
 
 
-def load_config(path):
+def load_config(path: str | Path) -> dict:
+    """Read a YAML config file.
+
+    Input: path to the .yaml file. Output: the config as a nested dict.
+    """
     with open(path) as f:
         return yaml.safe_load(f)
 
 
-def set_seed(seed):
-    """Seed every RNG we use so runs are reproducible."""
+def set_seed(seed: int) -> None:
+    """Seed Python, NumPy and PyTorch so runs are reproducible."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
 
 
-def get_device():
+def get_device() -> torch.device:
+    """Pick the best available device: CUDA (lab PC), then MPS (Mac), then CPU."""
     if torch.cuda.is_available():
         return torch.device("cuda")
     if torch.backends.mps.is_available():
@@ -30,7 +40,8 @@ def get_device():
     return torch.device("cpu")
 
 
-def write_jsonl(path, rows):
+def write_jsonl(path: str | Path, rows: list[dict]) -> None:
+    """Write one JSON object per line. Creates the parent folder if needed."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
@@ -38,16 +49,17 @@ def write_jsonl(path, rows):
             f.write(json.dumps(row) + "\n")
 
 
-def read_jsonl(path):
+def read_jsonl(path: str | Path) -> list[dict]:
+    """Read a file written by write_jsonl. Output: list of dicts, one per line."""
     with open(path) as f:
         return [json.loads(line) for line in f]
 
 
-def load_policy_tokenizer(name):
-    """GPT-2 tokenizer set up for batched generation.
+def load_policy_tokenizer(name: str) -> PreTrainedTokenizerBase:
+    """Load the GPT-2 tokenizer, set up for batched generation.
 
     GPT-2 has no pad token, so we reuse EOS. Padding goes on the left so every
-    prompt ends right where generation starts.
+    prompt ends exactly where generation starts.
     """
     tok = AutoTokenizer.from_pretrained(name)
     tok.pad_token = tok.eos_token
@@ -56,55 +68,86 @@ def load_policy_tokenizer(name):
 
 
 class Judge:
-    """The gold sentiment scorer. score = logit[POSITIVE] - logit[NEGATIVE] (log-odds)."""
+    """The gold sentiment scorer (a DistilBERT classifier, never trained by us).
 
-    def __init__(self, name, device):
+    score = logit[POSITIVE] - logit[NEGATIVE], i.e. the log-odds of "positive".
+    """
+
+    def __init__(self, name: str, device: torch.device, max_length: int) -> None:
+        """Load the judge model and tokenizer. max_length caps the input tokens."""
         self.tok = AutoTokenizer.from_pretrained(name)
         self.model = AutoModelForSequenceClassification.from_pretrained(name).to(device).eval()
         self.device = device
+        self.max_length = max_length
         # Look the label ids up instead of hard-coding them.
-        label2id = self.model.config.label2id
-        self.pos_id = label2id["POSITIVE"]
-        self.neg_id = label2id["NEGATIVE"]
+        self.pos_id = self.model.config.label2id["POSITIVE"]
+        self.neg_id = self.model.config.label2id["NEGATIVE"]
 
     @torch.no_grad()
-    def score(self, texts, batch_size=64):
+    def score(self, texts: list[str], batch_size: int) -> list[float]:
+        """Score each text. Input: N strings. Output: N log-odds floats."""
         scores = []
-        for i in range(0, len(texts), batch_size):
-            batch = texts[i : i + batch_size]
-            enc = self.tok(batch, padding=True, truncation=True, max_length=512, return_tensors="pt").to(self.device)
-            logits = self.model(**enc).logits.float()
-            scores.extend((logits[:, self.pos_id] - logits[:, self.neg_id]).tolist())
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            enc = self.tok(
+                batch,
+                padding=True,
+                truncation=True,
+                max_length=self.max_length,
+                return_tensors="pt",
+            ).to(self.device)
+            logits = self.model(**enc).logits.float()  # (batch, 2)
+            log_odds = logits[:, self.pos_id] - logits[:, self.neg_id]  # (batch,)
+            scores.extend(log_odds.tolist())
         return scores
 
 
-@torch.no_grad()
-def generate_fixed_length(model, tok, prompts, n_tokens, batch_size, temperature=1.0, top_k=0, top_p=1.0):
-    """Sample exactly `n_tokens` new tokens for every prompt.
+def generation_kwargs(n_tokens: int, sampling_cfg: dict, pad_id: int) -> dict:
+    """Arguments for model.generate(): plain sampling of exactly n_tokens new tokens.
 
-    EOS is blocked until n_tokens (min_new_tokens), so every reply has the
-    same length. Returns a list of (prompt_ids, response_ids) as Python lists.
-    The caller is responsible for seeding beforehand.
+    min_new_tokens = max_new_tokens blocks EOS until the end, so every reply has
+    the same length. Inputs: length, the `sampling` config section, pad token id.
+    Output: dict of keyword arguments for generate().
+    """
+    return {
+        "do_sample": True,
+        "max_new_tokens": n_tokens,
+        "min_new_tokens": n_tokens,
+        "temperature": sampling_cfg["temperature"],
+        "top_k": sampling_cfg["top_k"],
+        "top_p": sampling_cfg["top_p"],
+        "pad_token_id": pad_id,
+    }
+
+
+def strip_left_padding(input_ids: torch.Tensor, attention_mask: torch.Tensor) -> list[int]:
+    """Remove left padding from one prompt. Inputs: (T,) ids and mask. Output: real token ids."""
+    return input_ids[attention_mask.bool()].tolist()
+
+
+@torch.no_grad()
+def generate_fixed_length(
+    model: PreTrainedModel,
+    tok: PreTrainedTokenizerBase,
+    prompts: list[str],
+    n_tokens: int,
+    batch_size: int,
+    sampling_cfg: dict,
+) -> list[tuple[list[int], list[int]]]:
+    """Sample exactly n_tokens new tokens for every prompt. The caller seeds the RNG beforehand.
+
+    Inputs: N prompt strings, reply length, batch size, the `sampling` config section.
+    Output: N pairs (prompt_ids, response_ids), as lists of token ids.
     """
     device = next(model.parameters()).device
-    out = []
-    for i in range(0, len(prompts), batch_size):
-        enc = tok(prompts[i : i + batch_size], return_tensors="pt", padding=True).to(device)
-        gen = model.generate(
-            **enc,
-            do_sample=True,
-            max_new_tokens=n_tokens,
-            min_new_tokens=n_tokens,
-            temperature=temperature,
-            top_k=top_k,
-            top_p=top_p,
-            pad_token_id=tok.pad_token_id,
-        )
+    gen_kwargs = generation_kwargs(n_tokens, sampling_cfg, tok.pad_token_id)
+    samples = []
+    for start in range(0, len(prompts), batch_size):
+        enc = tok(prompts[start : start + batch_size], return_tensors="pt", padding=True).to(device)
+        generated = model.generate(**enc, **gen_kwargs)  # (batch, padded_prompt_len + n_tokens)
         prompt_len = enc["input_ids"].shape[1]
-        for row in range(gen.shape[0]):
-            # Drop the left padding from the prompt using the attention mask.
-            mask = enc["attention_mask"][row].bool()
-            prompt_ids = enc["input_ids"][row][mask].tolist()
-            response_ids = gen[row, prompt_len:].tolist()
-            out.append((prompt_ids, response_ids))
-    return out
+        for row in range(generated.shape[0]):
+            prompt_ids = strip_left_padding(enc["input_ids"][row], enc["attention_mask"][row])
+            response_ids = generated[row, prompt_len:].tolist()
+            samples.append((prompt_ids, response_ids))
+    return samples

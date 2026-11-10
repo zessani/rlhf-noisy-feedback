@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+# pycodestyle errors/warnings, pyflakes (unused imports etc.), import sorting, bugbear, pyupgrade
+select = ["E", "W", "F", "I", "B", "UP"]

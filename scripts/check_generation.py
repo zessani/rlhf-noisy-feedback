@@ -1,10 +1,12 @@
-"""Sanity check: are eval samples drawn from the model's true distribution?
+"""Sanity check: do our log-probs match the distribution we actually sample from?
 
-For the KL estimate to be valid, generation must sample from the raw model
-(no top-k / top-p / repetition penalty), and left-padded batched generation
-must give the same distribution as teacher forcing. We check both at once:
-the log-prob of each sampled token as reported by generate() must equal the
-log-prob we recompute with response_logprobs() (right padding, one forward pass).
+The KL estimate is only valid if response_logprobs() scores replies under the
+exact distribution generate() samples from. That fails if top-k/top-p is still
+on, if left-padded generation breaks position ids, or if the EOS mask differs.
+We compare, for a few prompts of different lengths, the log-prob of each
+sampled reply as reported by generate() against response_logprobs().
+generate() gets the same arguments as in eval (generation_kwargs), so a change
+to the shared sampling settings is caught here too.
 
     python -m scripts.check_generation
 """
@@ -13,60 +15,49 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModelForCausalLM
 
-from src.common import get_device, load_config, load_policy_tokenizer, set_seed
+from src.common import generation_kwargs, get_device, load_config, load_policy_tokenizer, set_seed, strip_left_padding
 from src.evaluate import response_logprobs
 
+# Different lengths, so left padding actually happens.
+TEST_PROMPTS = ["I", "This movie was", "Honestly, I went in with low expectations and"]
+TOLERANCE = 1e-2  # nats per reply; fp32 noise is ~1e-4
 
-def main():
+
+def main() -> None:
+    """Sample a reply per test prompt, compare both log-prob views, print PASS or FAIL."""
     cfg = load_config("configs/base.yaml")
-    e = cfg["eval"]
+    eval_cfg = cfg["eval"]
     device = get_device()
     tok = load_policy_tokenizer(cfg["policy_model"])
     model = AutoModelForCausalLM.from_pretrained(cfg["policy_model"], dtype=torch.float32).to(device).eval()
 
-    # Prompts of different lengths, so left padding actually happens.
-    prompts = ["I", "This movie was", "Honestly, I went in with low expectations and"]
-    enc = tok(prompts, return_tensors="pt", padding=True).to(device)
-    set_seed(0)
+    enc = tok(TEST_PROMPTS, return_tensors="pt", padding=True).to(device)
+    set_seed(eval_cfg["seed"])
     out = model.generate(
         **enc,
-        do_sample=True,
-        max_new_tokens=e["new_tokens"],
-        min_new_tokens=e["new_tokens"],
-        temperature=e["temperature"],
-        top_k=e["top_k"],
-        top_p=e["top_p"],
-        pad_token_id=tok.pad_token_id,
+        **generation_kwargs(eval_cfg["new_tokens"], cfg["sampling"], tok.pad_token_id),
         output_scores=True,
         return_dict_in_generate=True,
     )
     prompt_len = enc["input_ids"].shape[1]
-    new_tokens = out.sequences[:, prompt_len:]
+    new_tokens = out.sequences[:, prompt_len:]  # (B, R)
 
-    # Log-probs as seen by generate (after any logits processors).
-    gen_logp = torch.stack([F.log_softmax(s.float(), dim=-1) for s in out.scores], dim=1)
-    gen_logp = gen_logp.gather(-1, new_tokens.unsqueeze(-1)).squeeze(-1)
+    # out.scores: R tensors of (B, V), the logits generate() sampled from (after processors).
+    gen_logp = torch.stack([F.log_softmax(step.float(), dim=-1) for step in out.scores], dim=1)  # (B, R, V)
+    gen_logp = gen_logp.gather(-1, new_tokens.unsqueeze(-1)).squeeze(-1).sum(dim=1)  # (B,)
 
-    # Log-probs from the raw model (teacher forcing, right padding).
-    # min_new_tokens sets the EOS logit to -inf, so generate's distribution is
-    # the raw one renormalized without EOS. Expected diff = -sum_t log(1 - p_eos(t)):
-    # >= 0 and tiny if GPT-2-imdb rarely wants to stop. A large diff means
-    # top-k/top-p is still on, or left padding broke the position ids.
     samples = []
-    for row in range(len(prompts)):
-        mask = enc["attention_mask"][row].bool()
-        samples.append((enc["input_ids"][row][mask].tolist(), new_tokens[row].tolist()))
-    tf_logp = response_logprobs(model, samples, tok.pad_token_id, batch_size=8)
+    for row in range(len(TEST_PROMPTS)):
+        prompt_ids = strip_left_padding(enc["input_ids"][row], enc["attention_mask"][row])
+        samples.append((prompt_ids, new_tokens[row].tolist()))
+    ours = response_logprobs(model, samples, tok.pad_token_id, tok.eos_token_id, eval_cfg["batch_size"])
 
-    for row, prompt in enumerate(prompts):
-        # Exact expected diff: -sum_t log(1 - p_eos(t)) from the raw model.
-        p, r = samples[row]
-        ids = torch.tensor([p + r], device=device)
-        probs = F.softmax(model(ids).logits.float()[0, len(p) - 1 : len(p) - 1 + len(r)], dim=-1)
-        expected = -torch.log1p(-probs[:, tok.eos_token_id]).sum().item()
-        diff = gen_logp[row].sum().item() - tf_logp[row]
-        print(f"{prompt!r:50} diff={diff:7.4f} expected={expected:7.4f} error={diff - expected:8.5f}")
-    print("PASS if every |error| < 0.01")
+    all_ok = True
+    for row, prompt in enumerate(TEST_PROMPTS):
+        error = gen_logp[row].item() - ours[row]
+        all_ok = all_ok and abs(error) < TOLERANCE
+        print(f"{prompt!r:50} generate={gen_logp[row].item():9.4f} ours={ours[row]:9.4f} error={error:8.5f}")
+    print("PASS" if all_ok else "FAIL")
 
 
 if __name__ == "__main__":

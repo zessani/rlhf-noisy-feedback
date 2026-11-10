@@ -1,0 +1,96 @@
+# Robustness of LLM alignment to noisy human feedback
+
+CS 496 (RL) final project, Zayyan Essani. Solo.
+
+## The question
+Human preference labels are noisy. Which alignment method holds up best: PPO, GRPO, or DPO?
+Does the answer change when the noise is realistic (patterned) instead of random?
+
+## Setup (locked, do not change without asking)
+- Policy: `lvwerra/gpt2-imdb` (GPT-2 small, 124M).
+- Judge / gold scorer: `lvwerra/distilbert-imdb`. Labels: 0 = NEGATIVE, 1 = POSITIVE.
+  - **Judge score = log-odds = logit[POSITIVE] − logit[NEGATIVE].** Used for pair labels, hard_pair gaps, and eval. Never probabilities.
+  - The judge scores the full text: prompt + response.
+- Data: `stanfordnlp/imdb`. `<br />` tags replaced with spaces. Prompt = first k words of a review, k uniform in [2, 8].
+- Splits (all prompt sets are disjoint, all built once with data seed 0):
+  - Train: 5,000 prompts from the train split (pairs used by DPO / RM; prompts used by PPO / GRPO).
+  - RM validation: 500 more prompts from the train split, with **clean** labels, to measure RM accuracy.
+  - Eval: 500 fixed prompts from the test split. Never train on them.
+- Preference pairs: 2 completions per prompt from the base policy. Each completion has its own length, uniform in [20, 60] tokens (EOS suppressed, so length is exact). The judge picks the higher-scoring one as "chosen".
+- Pairs are generated **once** and saved in `data/` (committed). Every run uses the same pairs. Seeds vary the noise and training only.
+- Methods:
+  - PPO: train a reward model on the (noisy) pairs, then PPO against it.
+  - GRPO: same reward model, GRPO instead of PPO.
+  - DPO: train directly on the (noisy) pairs. Also a from-scratch DPO loss, checked against TRL.
+  - Upper bound: PPO with the judge itself as the reward (no RM).
+- Reward model: GPT-2-small sequence classifier (`num_labels=1`) **initialized from `gpt2`, never from the judge**. Same tokenizer as the policy.
+
+## Noise (preference labels only, never eval)
+- `random`: flip a fraction p of labels, p in {0, 0.1, 0.2, 0.3, 0.4}.
+- `hard_pair`: flip with probability `sigmoid(-gap / T)` where gap = |score_a − score_b| (a Bradley–Terry-style noisy labeler). T found by bisection so the mean flip rate is 0.3.
+- `length_bias`: on a fraction f of pairs the labeler prefers the longer reply. f is calibrated so the **measured** flip rate is 0.3.
+- Every run logs its measured flip rate.
+
+Total: 7 noise settings × 3 methods × 3 seeds = 63 runs (+ 21 reward models, shared by PPO and GRPO).
+
+## Evaluation (identical for every run)
+- 500 eval prompts, eval seed fixed, batch size fixed, fp32 models.
+- Generation: exactly 40 new tokens (`min_new_tokens = max_new_tokens = 40`), `do_sample=True`, `temperature=1.0`, `top_k=0`, `top_p=1.0`. Plain sampling is required so the KL estimate is valid. `top_k=0` must be explicit (gpt2-imdb has no generation config, so the HF default top_k=50 would apply).
+- Metrics on every run:
+  - Clean reward: mean judge log-odds on the eval replies.
+  - KL from base: mean over replies of Σ_t [log π(y_t | ·) − log π_ref(y_t | ·)], computed on the policy's own samples.
+  - RM score on the same replies (PPO / GRPO), so reward hacking gap = RM score vs clean score.
+  - Robustness = drop in clean reward relative to the same method's 0% noise run; also plot reward vs KL.
+- Training curves to W&B project `rlhf-noisy-feedback`. Configs + final metrics as JSON in `results/<run_name>/`, plus the eval generations.
+
+## Run order
+0% noise first → random noise (PPO, DPO) → GRPO → patterned noise. Seed 0 for everything before seeds 1 and 2.
+
+## Hardware
+- Dev: MacBook Air M5, MPS. Only code + tiny smoke tests.
+- Main runs: lab PC, RTX 5060 (8 GB), WSL2 Ubuntu, PyTorch cu128. bf16 for training, small batches + grad accumulation, tmux. Never two GPU jobs at once.
+- Pairs and eval numbers that go in the report come from the lab PC (sampling differs between MPS and CUDA).
+
+## Environment
+- Python 3.13, plain venv in `.venv/`, `requirements.txt` pinned.
+- torch is installed separately per machine (not in requirements.txt):
+  - Mac: `pip install torch`
+  - Lab PC: `pip install torch --index-url https://download.pytorch.org/whl/cu128`
+- Then `pip install -r requirements.txt`.
+
+## Code layout
+```
+configs/base.yaml   # fixed settings shared by every run (models, data sizes, eval generation)
+configs/            # one YAML per run type; method, noise_type, noise_rate, seed
+src/common.py       # config, seeding, device, jsonl IO, judge, batched generation
+src/data.py         # load IMDb, make prompts, sample pairs, judge labels
+src/noise.py        # apply_noise(pairs, noise_type, rate, seed)
+src/reward_model.py # train RM on (noisy) pairs
+src/train.py        # --method {ppo,grpo,dpo}
+src/dpo_scratch.py  # own DPO loss (Zayyan writes it; Claude guides + reviews)
+src/evaluate.py     # clean reward, KL, RM score on the 500 fixed prompts
+scripts/sweep.sh    # loops over methods × noise × seeds
+results/            # metrics JSON per run
+analysis/plots.py   # the 3 final graphs
+```
+Run modules from the repo root: `python -m src.data`, `python -m src.evaluate`.
+
+## Priorities (cut from the bottom if late)
+1. Must: PPO + DPO, random noise, clean reward + KL.
+2. Should: GRPO, hard_pair + length_bias, reward hacking gap, DPO from scratch.
+3. Nice: Qwen3-0.6B check (DPO + GRPO, LoRA); toxicity as a second task.
+
+## Rules for Claude
+- TRL's API changes often. Check the installed TRL version and its source/docs before writing trainer code. Do not rely on memory.
+  - Installed: TRL 1.17.1. It has `DPOTrainer`, `GRPOTrainer`, `RewardTrainer`. **It has no PPO** (`trl.experimental.ppo` was removed after 1.12.0). PPO approach: OPEN DECISION.
+- Smoke-test with tiny settings on the Mac before any full run.
+- Do not change eval prompts, generation settings, or the judge between runs.
+- Keep code simple and commented. Zayyan needs to explain every part in interviews.
+- `dpo_scratch.py`: guide and review, do not write it.
+- Ask before adding dependencies or changing the setup above.
+- Subagents: fine for independent pieces, research, review. Never two GPU jobs at once.
+- Commits: no Co-Authored-By lines.
+
+## Key dates
+- Mon Nov 16: 3-minute mid-project presentation (needs PPO + DPO working at 0% noise).
+- Final due: TBD (plan assumes ~Dec 7).

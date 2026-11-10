@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# W&B local files and model checkpoints (too big for git)
+wandb/
+checkpoints/
+
+# smoke-test outputs
+data_smoke/
+results/smoke*/

@@ -1,0 +1,21 @@
+{
+  "train": {
+    "n_pairs": 5000,
+    "mean_score": 0.37225798762198536,
+    "gap_mean": 3.042266209144518,
+    "gap_median": 2.4040805399417877,
+    "frac_longer_is_chosen": 0.4942,
+    "frac_longer_is_rejected": 0.483,
+    "frac_equal_length": 0.0228
+  },
+  "val": {
+    "n_pairs": 500,
+    "mean_score": 0.2833920906577259,
+    "gap_mean": 3.2000108896680177,
+    "gap_median": 2.6363909989595413,
+    "frac_longer_is_chosen": 0.468,
+    "frac_longer_is_rejected": 0.498,
+    "frac_equal_length": 0.034
+  },
+  "device": "cuda"
+}

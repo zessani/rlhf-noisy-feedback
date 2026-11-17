@@ -74,7 +74,7 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 ## Environment
 - Python 3.13, plain venv in `.venv/`, `requirements.txt` pinned.
   - Mac: Homebrew `python3.13 -m venv .venv`.
-  - Lab PC (very new Ubuntu): `uv python install 3.13`, then make the venv with that interpreter.
+  - Lab PC (very new Ubuntu): `sudo apt update && sudo apt install -y build-essential` first (Triton, used by TRL's DPO log-prob kernel on CUDA, needs a C compiler), then `uv python install 3.13` and make the venv with that interpreter.
 - torch 2.15.0 is installed separately per machine (not in requirements.txt):
   - Mac: `pip install torch==2.15.0`
   - Lab PC: `pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132`

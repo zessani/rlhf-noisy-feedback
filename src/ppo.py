@@ -12,6 +12,12 @@ One PPO iteration:
     3. GAE:     turn rewards and value estimates into one advantage per token.
     4. Update:  a few epochs of minibatch steps on clipped policy loss + value loss.
 
+Two optional stabilizers, both off unless set in configs/ppo.yaml:
+    - adaptive KL coefficient (kl_target): after each iteration, raise or lower
+      kl_coef to hold the KL from the base model near a target.
+    - early stopping (max_approx_kl): skip the remaining update epochs once the
+      policy has moved too far from the one that sampled the rollout.
+
 The policy and the value head share the GPT-2 trunk: the value head is one extra
 linear layer that reads the same hidden states as the LM head.
 """
@@ -25,10 +31,11 @@ import wandb
 from torch import nn
 from transformers import AutoModelForCausalLM, PreTrainedModel, PreTrainedTokenizerBase
 
-from src.common import Judge, generate_fixed_length, get_device, load_policy_tokenizer
-from src.evaluate import eos_masked_logprobs, next_token_logprobs, right_pad
+from src.common import GB, Judge, generate_fixed_length, get_device, load_policy_tokenizer
+from src.evaluate import degenerate_flags, eos_masked_logprobs, next_token_logprobs, right_pad
 
 ADVANTAGE_EPS = 1e-8  # avoids dividing by zero when normalizing advantages
+KL_ERROR_CLIP = 0.2  # adaptive KL: the proportional error is clipped to [-0.2, 0.2] (Ziegler et al. 2019)
 
 
 @dataclass
@@ -46,6 +53,7 @@ class Rollout:
     returns: torch.Tensor  # (B, R) value targets
     reward_mean: float  # mean judge score of the batch (for logging)
     kl_mean: float  # mean KL from the base model, in nats per reply (for logging)
+    degenerate_frac: float  # share of replies stuck in a repeated-token loop (for logging)
 
 
 def make_value_head(hidden_size: int) -> nn.Linear:
@@ -182,6 +190,63 @@ def value_loss(values_new: torch.Tensor, returns: torch.Tensor) -> torch.Tensor:
     return 0.5 * ((values_new - returns) ** 2).mean()
 
 
+def score_rollout(
+    policy: PreTrainedModel,
+    value_head: nn.Linear,
+    ref: PreTrainedModel,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    positions: torch.Tensor,
+    eos_id: int,
+    chunk_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Teacher-forced pass over the sampled replies, chunk_size replies at a time.
+
+    Chunking only limits memory (the logits of a whole large rollout do not fit on
+    the GPU at once); each reply's numbers are the same as in one big pass.
+    Inputs: input_ids, attention_mask (B, T); positions (B, R).
+    Outputs: logp_old, values, logp_ref, each (B, R).
+    """
+    logp_old, values, logp_ref = [], [], []
+    for start in range(0, input_ids.shape[0], chunk_size):
+        rows = slice(start, start + chunk_size)
+        logp_chunk, values_chunk = policy_logprobs_and_values(
+            policy, value_head, input_ids[rows], attention_mask[rows], positions[rows], eos_id
+        )
+        ref_chunk = next_token_logprobs(ref, input_ids[rows], attention_mask[rows], eos_id).gather(1, positions[rows])
+        logp_old.append(logp_chunk)
+        values.append(values_chunk)
+        logp_ref.append(ref_chunk)
+    return torch.cat(logp_old), torch.cat(values), torch.cat(logp_ref)
+
+
+def update_kl_coef(kl_coef: float, kl_mean: float, kl_target: float, n_replies: int, kl_horizon: float) -> float:
+    """Adaptive KL controller (Ziegler et al. 2019; same rule as TRL 0.11's AdaptiveKLController).
+
+        error    = clip(KL / KL_target - 1, -0.2, 0.2)          (proportional error)
+        kl_coef <- kl_coef * (1 + error * n_replies / horizon)
+
+    KL above the target raises the penalty, KL below lowers it. The clip bounds
+    the change: over `horizon` replies, kl_coef moves by at most a factor of ~e^0.2.
+    Inputs: current coefficient, the rollout's mean KL (nats per reply), the target,
+    replies in the rollout, the horizon (in replies). Output: the new coefficient.
+    """
+    error = min(max(kl_mean / kl_target - 1, -KL_ERROR_CLIP), KL_ERROR_CLIP)
+    return kl_coef * (1 + error * n_replies / kl_horizon)
+
+
+def approx_kl_to_old(logp_new: torch.Tensor, logp_old: torch.Tensor) -> torch.Tensor:
+    """Estimate of KL(pi_old || pi_new) per token: how far the update has moved the policy.
+
+    The k3 estimator (http://joschu.net/blog/kl-approx.html), for tokens sampled from pi_old:
+        log_ratio = log pi_new(y_t | s_t) - log pi_old(y_t | s_t),   ratio = exp(log_ratio)
+        k3        = (ratio - 1) - log_ratio                          (always >= 0)
+    Inputs: logp_new, logp_old (any matching shape). Output: scalar mean over tokens.
+    """
+    log_ratio = logp_new - logp_old
+    return ((torch.exp(log_ratio) - 1) - log_ratio).mean()
+
+
 @torch.no_grad()
 def collect_rollout(
     policy: PreTrainedModel,
@@ -190,27 +255,29 @@ def collect_rollout(
     judge: Judge,
     tok: PreTrainedTokenizerBase,
     prompts: list[str],
+    kl_coef: float,
     ppo_cfg: dict,
     base_cfg: dict,
 ) -> Rollout:
     """Sample one reply per prompt and compute its rewards, advantages and returns.
 
     No gradients here: everything in a rollout is a fixed target for the update.
-    Inputs: the models, B prompt strings, the `ppo` config section, the base config.
-    Output: a Rollout.
+    Inputs: the models, B prompt strings, the current KL coefficient, the `ppo`
+    config section, the base config. Output: a Rollout.
     """
     device = next(policy.parameters()).device
     n_tokens = base_cfg["eval"]["new_tokens"]  # same reply length and sampling as eval
+    chunk_size = ppo_cfg["rollout_chunk_size"]  # generate and score this many replies at a time
     samples = generate_fixed_length(
-        policy, tok, prompts, n_tokens=n_tokens, batch_size=len(prompts), sampling_cfg=base_cfg["sampling"]
+        policy, tok, prompts, n_tokens=n_tokens, batch_size=chunk_size, sampling_cfg=base_cfg["sampling"]
     )
 
-    # Score the sampled replies with one teacher-forced pass, exactly like eval does.
+    # Score the sampled replies with teacher-forced passes, exactly like eval does.
     input_ids, attention_mask = right_pad([p + r for p, r in samples], tok.pad_token_id, device)
     positions = response_positions([len(p) for p, _ in samples], n_tokens, device)
-    eos_id = tok.eos_token_id
-    logp_old, values = policy_logprobs_and_values(policy, value_head, input_ids, attention_mask, positions, eos_id)
-    logp_ref = next_token_logprobs(ref, input_ids, attention_mask, eos_id).gather(1, positions)  # (B, R)
+    logp_old, values, logp_ref = score_rollout(
+        policy, value_head, ref, input_ids, attention_mask, positions, tok.eos_token_id, chunk_size
+    )
 
     # The judge reads prompt + reply as text, exactly like eval does.
     replies = [tok.decode(response_ids) for _, response_ids in samples]
@@ -218,7 +285,7 @@ def collect_rollout(
     scores = judge.score(texts, base_cfg["judge"]["batch_size"])
     judge_scores = torch.tensor(scores, device=device)  # (B,)
 
-    rewards = compute_rewards(judge_scores, logp_old, logp_ref, ppo_cfg["kl_coef"])
+    rewards = compute_rewards(judge_scores, logp_old, logp_ref, kl_coef)
     advantages, returns = compute_gae(rewards, values, ppo_cfg["gamma"], ppo_cfg["gae_lambda"])
     return Rollout(
         input_ids=input_ids,
@@ -229,6 +296,7 @@ def collect_rollout(
         returns=returns,
         reward_mean=judge_scores.mean().item(),
         kl_mean=(logp_old - logp_ref).sum(dim=1).mean().item(),
+        degenerate_frac=sum(degenerate_flags(samples, base_cfg["degenerate"])) / len(samples),
     )
 
 
@@ -244,16 +312,24 @@ def ppo_update(
 
         total loss = -L_clip + vf_coef * L_V
 
+    Early stopping (if max_approx_kl is set, as in TRL 0.11 and Spinning Up): after
+    each epoch, if the mean approx KL to pi_old over that epoch exceeds the limit,
+    the remaining epochs are skipped.
     Inputs: the models, optimizer, a Rollout, the `ppo` config section.
-    Output: mean policy_loss, value_loss and clip_fraction over all gradient steps.
+    Output: mean policy_loss, value_loss, clip_fraction and approx_kl over all
+    gradient steps, and the number of epochs run.
     """
     batch_size = rollout.input_ids.shape[0]
     minibatch_size = ppo_cfg["minibatch_size"]
+    max_approx_kl = ppo_cfg["max_approx_kl"]
     device = rollout.input_ids.device
-    totals = {"policy_loss": 0.0, "value_loss": 0.0, "clip_fraction": 0.0}
+    totals = {"policy_loss": 0.0, "value_loss": 0.0, "clip_fraction": 0.0, "approx_kl": 0.0}
     n_updates = 0
+    epochs_run = 0
     for _ in range(ppo_cfg["ppo_epochs"]):
         order = torch.randperm(batch_size).to(device)  # reshuffle the replies every epoch
+        epoch_approx_kl = 0.0
+        n_epoch_updates = 0
         for start in range(0, batch_size, minibatch_size):
             rows = order[start : start + minibatch_size]
             # Re-score the same replies with the current weights (gradients on).
@@ -274,11 +350,20 @@ def ppo_update(
             nn.utils.clip_grad_norm_(value_head.parameters(), ppo_cfg["max_grad_norm"])
             optimizer.step()
 
+            approx_kl = approx_kl_to_old(logp_new.detach(), rollout.logp_old[rows]).item()
             totals["policy_loss"] += policy_loss.item()
             totals["value_loss"] += v_loss.item()
             totals["clip_fraction"] += clip_fraction.item()
+            totals["approx_kl"] += approx_kl
             n_updates += 1
-    return {name: total / n_updates for name, total in totals.items()}
+            epoch_approx_kl += approx_kl
+            n_epoch_updates += 1
+        epochs_run += 1
+        if max_approx_kl is not None and epoch_approx_kl / n_epoch_updates > max_approx_kl:
+            break  # the policy has moved far enough from pi_old for this rollout
+    stats = {name: total / n_updates for name, total in totals.items()}
+    stats["epochs_run"] = epochs_run
+    return stats
 
 
 def make_optimizer(policy: PreTrainedModel, value_head: nn.Linear, ppo_cfg: dict) -> torch.optim.Optimizer:
@@ -294,10 +379,33 @@ def make_optimizer(policy: PreTrainedModel, value_head: nn.Linear, ppo_cfg: dict
     )
 
 
+def save_checkpoint(
+    policy: PreTrainedModel,
+    value_head: nn.Linear,
+    tok: PreTrainedTokenizerBase,
+    out_dir: Path,
+) -> None:
+    """Save the policy, tokenizer and value head (value_head.pt) into out_dir."""
+    policy.save_pretrained(str(out_dir))
+    tok.save_pretrained(str(out_dir))
+    torch.save(value_head.state_dict(), out_dir / "value_head.pt")
+
+
+def peak_gpu_memory_gb(device: torch.device) -> tuple[float, float]:
+    """Peak GPU memory so far in this run, in GB: (allocated by tensors, reserved by PyTorch's cache).
+
+    Reserved is what counts against the cap set by configure_gpu_memory (and what
+    spills to system RAM without it). Both are 0 when not on CUDA.
+    """
+    if device.type != "cuda":
+        return 0.0, 0.0
+    return torch.cuda.max_memory_allocated(device) / GB, torch.cuda.max_memory_reserved(device) / GB
+
+
 def log_step(entry: dict[str, float], total_steps: int, log_every: int) -> None:
     """Send one iteration's numbers to W&B (if a run is open) and print a line every log_every steps.
 
-    Inputs: the log entry (step, reward_mean, kl_mean, losses, clip_fraction).
+    Inputs: the log entry (step, reward_mean, kl_mean, kl_coef, degenerate_frac, losses, clip_fraction, ...).
     """
     step = entry["step"]
     if wandb.run is not None:
@@ -305,8 +413,11 @@ def log_step(entry: dict[str, float], total_steps: int, log_every: int) -> None:
     if step == 1 or step % log_every == 0 or step == total_steps:
         print(
             f"step {step:4d}  reward {entry['reward_mean']:6.3f}  kl {entry['kl_mean']:6.2f}  "
+            f"kl_coef {entry['kl_coef']:.3f}  degenerate {entry['degenerate_frac']:.3f}  "
             f"policy_loss {entry['policy_loss']:7.4f}  value_loss {entry['value_loss']:7.4f}  "
-            f"clip_frac {entry['clip_fraction']:.3f}"
+            f"clip_frac {entry['clip_fraction']:.3f}  approx_kl {entry['approx_kl']:.4f}  "
+            f"epochs {entry['epochs_run']}  "
+            f"peak_mem {entry['peak_gpu_allocated_gb']:.2f} / {entry['peak_gpu_reserved_gb']:.2f} GB"
         )
 
 
@@ -344,16 +455,31 @@ def train_ppo(
 
     prompt_rng = random.Random(run_cfg["seed"])  # picks the prompts of each rollout batch
     batch_size = min(ppo_cfg["rollout_batch_size"], len(prompts))
+    kl_coef = ppo_cfg["kl_coef"]  # fixed, unless kl_target turns on the adaptive controller
     log_history = []
     for step in range(1, total_steps + 1):
         batch_prompts = prompt_rng.sample(prompts, batch_size)
-        rollout = collect_rollout(policy, value_head, ref, judge, tok, batch_prompts, ppo_cfg, base_cfg)
+        rollout = collect_rollout(policy, value_head, ref, judge, tok, batch_prompts, kl_coef, ppo_cfg, base_cfg)
         update_stats = ppo_update(policy, value_head, optimizer, rollout, ppo_cfg, tok.eos_token_id)
 
-        entry = {"step": step, "reward_mean": rollout.reward_mean, "kl_mean": rollout.kl_mean, **update_stats}
+        peak_allocated_gb, peak_reserved_gb = peak_gpu_memory_gb(device)
+        entry = {
+            "step": step,
+            "reward_mean": rollout.reward_mean,
+            "kl_mean": rollout.kl_mean,
+            "kl_coef": kl_coef,  # the coefficient used for this rollout's rewards
+            "degenerate_frac": rollout.degenerate_frac,
+            **update_stats,
+            "peak_gpu_allocated_gb": peak_allocated_gb,
+            "peak_gpu_reserved_gb": peak_reserved_gb,  # must stay under the cap printed at start
+        }
         log_history.append(entry)
         log_step(entry, total_steps, ppo_cfg["log_every"])
 
-    policy.save_pretrained(str(ckpt_dir))
-    tok.save_pretrained(str(ckpt_dir))
+        if ppo_cfg["kl_target"] is not None:
+            kl_coef = update_kl_coef(kl_coef, rollout.kl_mean, ppo_cfg["kl_target"], batch_size, ppo_cfg["kl_horizon"])
+        if step % ppo_cfg["save_every"] == 0:
+            save_checkpoint(policy, value_head, tok, ckpt_dir / f"step_{step:04d}")
+
+    save_checkpoint(policy, value_head, tok, ckpt_dir)
     return log_history

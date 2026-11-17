@@ -8,13 +8,19 @@ from transformers import GPT2Config, GPT2LMHeadModel
 
 from src.evaluate import response_logprobs, right_pad
 from src.ppo import (
+    Rollout,
+    approx_kl_to_old,
     compute_gae,
     compute_rewards,
+    make_optimizer,
     make_value_head,
     normalize_advantages,
     policy_logprobs_and_values,
     ppo_policy_loss,
+    ppo_update,
     response_positions,
+    score_rollout,
+    update_kl_coef,
     value_loss,
 )
 
@@ -134,3 +140,80 @@ def test_policy_logprobs_match_eval_logprobs_for_different_prompt_lengths():
 
     assert logp.shape == values.shape == (2, 3)
     assert logp.sum(dim=1).tolist() == pytest.approx(expected, abs=1e-5)
+
+
+def test_update_kl_coef_hand_checked():
+    # KL 7.5 vs target 6: error = 7.5 / 6 - 1 = 0.25, clipped to 0.2; 64 replies, horizon 256:
+    # kl_coef * (1 + 0.2 * 64 / 256) = 0.1 * 1.05
+    assert update_kl_coef(0.1, kl_mean=7.5, kl_target=6.0, n_replies=64, kl_horizon=256) == pytest.approx(0.105)
+    # KL 4.5 vs target 6: error = -0.25 -> clipped to -0.2: 0.1 * (1 - 0.05)
+    assert update_kl_coef(0.1, kl_mean=4.5, kl_target=6.0, n_replies=64, kl_horizon=256) == pytest.approx(0.095)
+    # KL 6.6 vs target 6: error = 0.1 (inside the clip): 0.1 * (1 + 0.1 * 0.25)
+    assert update_kl_coef(0.1, kl_mean=6.6, kl_target=6.0, n_replies=64, kl_horizon=256) == pytest.approx(0.1025)
+
+
+def test_approx_kl_to_old_hand_checked():
+    logp_old = torch.tensor([[0.0, 0.0]])
+    assert approx_kl_to_old(logp_old, logp_old).item() == 0.0  # same policy: no movement
+    # log_ratio = [log 2, -log 2]: k3 = (2 - 1 - log 2) and (0.5 - 1 + log 2); mean of the two
+    logp_new = torch.tensor([[math.log(2), -math.log(2)]])
+    expected = ((2 - 1 - math.log(2)) + (0.5 - 1 + math.log(2))) / 2
+    assert approx_kl_to_old(logp_new, logp_old).item() == pytest.approx(expected)
+
+
+def test_score_rollout_chunks_match_one_pass():
+    # Chunking is for memory only: chunk_size 1 must give the same numbers as one pass over all rows.
+    torch.manual_seed(0)
+    eos_id = 19
+    config = GPT2Config(vocab_size=20, n_positions=16, n_embd=8, n_layer=2, n_head=2, eos_token_id=eos_id)
+    policy = GPT2LMHeadModel(config).eval()
+    ref = GPT2LMHeadModel(config).eval()
+    value_head = make_value_head(hidden_size=8)
+    torch.nn.init.normal_(value_head.weight)  # non-zero, so the values are actually compared
+    samples = [([3, 4], [5, 6, 7]), ([1, 2, 3, 4, 5], [9, 8, 7]), ([2], [1, 1, 1])]
+
+    input_ids, attention_mask = right_pad([p + r for p, r in samples], eos_id, CPU)
+    positions = response_positions([len(p) for p, _ in samples], n_tokens=3, device=CPU)
+    with torch.no_grad():
+        one_pass = score_rollout(policy, value_head, ref, input_ids, attention_mask, positions, eos_id, chunk_size=3)
+        chunked = score_rollout(policy, value_head, ref, input_ids, attention_mask, positions, eos_id, chunk_size=1)
+    for full, parts in zip(one_pass, chunked, strict=True):
+        assert full.shape == (3, 3)
+        assert torch.allclose(full, parts, atol=1e-5)
+
+
+def make_tiny_rollout(policy, value_head, eos_id):
+    """A two-reply rollout on a tiny GPT-2, with logp_old from the current weights and fixed advantages."""
+    samples = [([3, 4], [5, 6, 7]), ([1, 2], [9, 8, 7])]
+    input_ids, attention_mask = right_pad([p + r for p, r in samples], eos_id, CPU)
+    positions = response_positions([len(p) for p, _ in samples], n_tokens=3, device=CPU)
+    with torch.no_grad():
+        logp_old, _ = policy_logprobs_and_values(policy, value_head, input_ids, attention_mask, positions, eos_id)
+    advantages = torch.tensor([[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]])
+    return Rollout(input_ids, attention_mask, positions, logp_old, advantages, torch.zeros(2, 3), 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("max_approx_kl", "expected_epochs"), [(None, 3), (0.0, 1)])
+def test_ppo_update_early_stopping(max_approx_kl, expected_epochs):
+    # Minibatches of 1 reply: the first step moves the policy, so the second minibatch of
+    # epoch 1 already has approx KL > 0. A limit of 0 must stop after that epoch; None runs all 3.
+    torch.manual_seed(0)
+    eos_id = 19
+    config = GPT2Config(vocab_size=20, n_positions=16, n_embd=8, n_layer=2, n_head=2, eos_token_id=eos_id)
+    policy = GPT2LMHeadModel(config).eval()
+    value_head = make_value_head(hidden_size=8)
+    ppo_cfg = {
+        "ppo_epochs": 3,
+        "minibatch_size": 1,
+        "clip_range": 0.2,
+        "vf_coef": 0.1,
+        "max_grad_norm": 1.0,
+        "learning_rate": 1e-2,
+        "value_learning_rate": 1e-2,
+        "max_approx_kl": max_approx_kl,
+    }
+    optimizer = make_optimizer(policy, value_head, ppo_cfg)
+    rollout = make_tiny_rollout(policy, value_head, eos_id)
+    stats = ppo_update(policy, value_head, optimizer, rollout, ppo_cfg, eos_id)
+    assert stats["epochs_run"] == expected_epochs
+    assert stats["approx_kl"] > 0

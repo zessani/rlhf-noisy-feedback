@@ -1,6 +1,7 @@
 """Small helpers shared by data.py, evaluate.py and the trainers."""
 
 import json
+import os
 import random
 from pathlib import Path
 
@@ -31,6 +32,9 @@ def set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
+GB = 1e9  # bytes per gigabyte, for memory reports
+
+
 def get_device() -> torch.device:
     """Pick the best available device: CUDA (lab PC), then MPS (Mac), then CPU."""
     if torch.cuda.is_available():
@@ -38,6 +42,28 @@ def get_device() -> torch.device:
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def configure_gpu_memory(headroom_gb: float) -> None:
+    """Keep about headroom_gb of GPU memory free for the run. Call before anything touches the GPU.
+
+    On the lab PC (WSL2), a process that outgrows the GPU does not fail: the driver
+    silently pages GPU memory to system RAM and training gets several times slower.
+    So we (1) turn on expandable segments, which cuts cache fragmentation when
+    sequence lengths change, and (2) cap this process's PyTorch memory at what is
+    free right now minus the headroom. A run that needs more then fails with an
+    out-of-memory error. Does nothing without CUDA.
+    Input: headroom in GB (`gpu_headroom_gb` in configs/base.yaml).
+    """
+    if not torch.cuda.is_available():
+        return
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # read at the first allocation
+    free_bytes, total_bytes = torch.cuda.mem_get_info()
+    cap_bytes = free_bytes - headroom_gb * GB
+    if cap_bytes <= 0:
+        raise RuntimeError(f"Only {free_bytes / GB:.2f} GB GPU memory free; is another GPU job still running?")
+    torch.cuda.set_per_process_memory_fraction(cap_bytes / total_bytes)
+    print(f"GPU memory cap: {cap_bytes / GB:.2f} GB ({free_bytes / GB:.2f} GB free, {headroom_gb} GB kept free)")
 
 
 def write_jsonl(path: str | Path, rows: list[dict]) -> None:

@@ -5,3 +5,7 @@ target-version = "py313"
 [tool.ruff.lint]
 # pycodestyle errors/warnings, pyflakes (unused imports etc.), import sorting, bugbear, pyupgrade
 select = ["E", "W", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+# The local wandb/ run folder would otherwise make ruff treat the wandb package as first-party.
+known-third-party = ["wandb"]

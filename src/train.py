@@ -24,7 +24,7 @@ from datasets import Dataset
 from transformers import AutoModelForCausalLM
 from trl import DPOConfig, DPOTrainer
 
-from src.common import load_config, load_policy_tokenizer, read_jsonl, set_seed
+from src.common import configure_gpu_memory, load_config, load_policy_tokenizer, read_jsonl, set_seed
 from src.evaluate import evaluate, print_summary, save_eval_results
 from src.ppo import train_ppo
 
@@ -35,12 +35,15 @@ def make_run_name(run_cfg: dict, smoke: bool) -> str:
     """Unique, readable name for a run, e.g. dpo_random_0.1_s0 (prefixed smoke_ for smoke tests).
 
     PPO with the judge as reward uses no preference labels, so its name has no
-    noise part: ppo_judge_s0.
+    noise part: ppo_judge_s0. An optional `tag` in the run config is appended
+    (tuning trials: ppo_judge_s0_trial_a).
     """
     if run_cfg.get("reward") == "judge":
         name = f"{run_cfg['method']}_judge_s{run_cfg['seed']}"
     else:
         name = f"{run_cfg['method']}_{run_cfg['noise_type']}_{run_cfg['noise_rate']}_s{run_cfg['seed']}"
+    if run_cfg.get("tag"):
+        name = f"{name}_{run_cfg['tag']}"
     return f"smoke_{name}" if smoke else name
 
 
@@ -137,7 +140,7 @@ def log_eval_to_wandb(metrics: dict) -> None:
     """Add the final eval numbers to the W&B run that training opened, then close it."""
     if wandb.run is None:
         return
-    keys = ["clean_reward_mean", "clean_reward_se", "kl_mean", "kl_se", "rm_score_mean"]
+    keys = ["clean_reward_mean", "clean_reward_se", "kl_mean", "kl_se", "degenerate_frac", "rm_score_mean"]
     wandb.run.summary.update({f"eval/{k}": metrics[k] for k in keys if metrics[k] is not None})
     wandb.finish()
 
@@ -159,6 +162,7 @@ def main() -> None:
     """Train one run end to end: load pairs, train, save, evaluate, write results."""
     args = parse_args()
     base_cfg = load_config(args.base_config)
+    configure_gpu_memory(base_cfg["gpu_headroom_gb"])
     run_cfg = load_config(args.config or f"configs/{args.method}.yaml")
     for key in ("noise_type", "noise_rate", "seed"):
         if getattr(args, key) is not None:

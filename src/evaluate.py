@@ -30,6 +30,7 @@ from transformers import (
 
 from src.common import (
     Judge,
+    configure_gpu_memory,
     generate_fixed_length,
     get_device,
     load_config,
@@ -170,6 +171,30 @@ def reward_model_scores(
     return scores
 
 
+def is_degenerate(response_ids: list[int], window: int, max_period: int) -> bool:
+    """True if the reply ends in a repeated-token loop.
+
+    The last `window` tokens count as a loop if they repeat with some period
+    k <= max_period, i.e. y_t == y_(t-k) for every t in the window. Period 1 catches
+    "stupid stupid stupid ...", period 2 catches "stupid, stupid, ...", and so on.
+    Replies shorter than the window are never counted (too short to judge).
+    Inputs: the reply's token ids, the `degenerate` config values. Output: bool.
+    """
+    if len(response_ids) < window:
+        return False
+    tail = response_ids[-window:]
+    for period in range(1, max_period + 1):
+        if all(tail[t] == tail[t - period] for t in range(period, len(tail))):
+            return True
+    return False
+
+
+def degenerate_flags(samples: list[tuple[list[int], list[int]]], degenerate_cfg: dict) -> list[bool]:
+    """is_degenerate for every reply. Inputs: N (prompt_ids, response_ids) pairs, the `degenerate` config."""
+    window, max_period = degenerate_cfg["window"], degenerate_cfg["max_period"]
+    return [is_degenerate(response_ids, window, max_period) for _, response_ids in samples]
+
+
 def mean_and_se(values: list[float]) -> tuple[float, float]:
     """Mean and standard error of the mean. Input: N floats. Outputs: (mean, std / sqrt(N))."""
     arr = np.asarray(values, dtype=np.float64)
@@ -198,6 +223,7 @@ def build_rows(
     logp_policy: list[float],
     logp_ref: list[float],
     kl: list[float],
+    degenerate: list[bool],
     rm_scores: list[float] | None,
 ) -> list[dict]:
     """One dict per eval prompt with the reply and all its per-reply numbers (saved for inspection)."""
@@ -211,6 +237,7 @@ def build_rows(
                 "logp_policy": logp_policy[i],
                 "logp_ref": logp_ref[i],
                 "kl": kl[i],
+                "degenerate": degenerate[i],
                 "rm_score": rm_scores[i] if rm_scores else None,
             }
         )
@@ -250,6 +277,7 @@ def evaluate(
     judge = Judge(cfg["judge_model"], device, cfg["judge"]["max_length"])
     clean = judge.score(texts, cfg["judge"]["batch_size"])
     logp_policy, logp_ref, kl = compute_kl(policy, ref, samples, tok, batch_size)
+    degenerate = degenerate_flags(samples, cfg["degenerate"])
 
     rm_scores = None
     if reward_model_path:
@@ -267,6 +295,7 @@ def evaluate(
         "clean_reward_se": clean_se,
         "kl_mean": kl_mean,
         "kl_se": kl_se,
+        "degenerate_frac": sum(degenerate) / len(degenerate),  # share of replies stuck in a loop
         "rm_score_mean": rm_mean,
         "rm_score_se": rm_se,
         "eval_settings": eval_cfg,
@@ -275,7 +304,7 @@ def evaluate(
         "git_commit": git_commit(),
         "versions": {"torch": torch.__version__, "transformers": transformers.__version__, "trl": trl.__version__},
     }
-    rows = build_rows(prompts, responses, clean, logp_policy, logp_ref, kl, rm_scores)
+    rows = build_rows(prompts, responses, clean, logp_policy, logp_ref, kl, degenerate, rm_scores)
     return metrics, rows
 
 
@@ -289,7 +318,7 @@ def save_eval_results(out_dir: Path, metrics: dict, rows: list[dict]) -> None:
 
 def print_summary(metrics: dict) -> None:
     """Print the headline eval numbers."""
-    summary_keys = ["n_prompts", "clean_reward_mean", "clean_reward_se", "kl_mean", "rm_score_mean"]
+    summary_keys = ["n_prompts", "clean_reward_mean", "clean_reward_se", "kl_mean", "degenerate_frac", "rm_score_mean"]
     print(json.dumps({k: metrics[k] for k in summary_keys}, indent=2))
 
 
@@ -305,6 +334,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    configure_gpu_memory(cfg["gpu_headroom_gb"])
     metrics, rows = evaluate(args.policy, cfg, args.reward_model, args.n_prompts, args.eval_prompts)
 
     save_eval_results(Path(cfg["results_dir"]) / args.run_name, metrics, rows)

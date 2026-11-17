@@ -27,6 +27,10 @@ sampling:
   top_k: 0                 # 0 = off; must be explicit (HF default is 50)
   top_p: 1.0
 
+# Every run keeps this much GPU memory free (src/common.py: configure_gpu_memory). On the
+# lab PC a run that outgrows the GPU silently spills into system RAM and slows down a lot.
+gpu_headroom_gb: 1.0
+
 results_dir: results       # one subfolder per run: metrics JSON + eval generations
 checkpoints_dir: checkpoints
 wandb_project: rlhf-noisy-feedback
@@ -38,6 +42,13 @@ smoke:
   max_steps: 3
   n_eval_prompts: 16
   report_to: none
+
+# Degenerate-reply metric (eval and PPO training logs). A reply counts as stuck in a
+# loop if its last `window` tokens repeat with a period of at most `max_period` tokens,
+# e.g. "stupid stupid stupid ..." (period 1) or "stupid, stupid, ..." (period 2).
+degenerate:
+  window: 16
+  max_period: 4
 
 eval:
   seed: 1234

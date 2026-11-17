@@ -23,8 +23,8 @@ def load_json(path: Path) -> dict | list:
 def eval_table(results_dir: Path) -> list[str]:
     """One markdown table row per run with its eval numbers. Output: the table as lines."""
     lines = [
-        "| run | prompts | clean reward (mean ± SE) | KL from base (mean ± SE) |",
-        "|---|---|---|---|",
+        "| run | prompts | clean reward (mean ± SE) | KL from base (mean ± SE) | degenerate replies |",
+        "|---|---|---|---|---|",
     ]
     for metrics_path in sorted(results_dir.glob("*/eval_metrics.json")):
         run_name = metrics_path.parent.name
@@ -33,7 +33,7 @@ def eval_table(results_dir: Path) -> list[str]:
         m = load_json(metrics_path)
         clean = f"{m['clean_reward_mean']:.3f} ± {m['clean_reward_se']:.3f}"
         kl = f"{m['kl_mean']:.2f} ± {m['kl_se']:.2f}"
-        lines.append(f"| {run_name} | {m['n_prompts']} | {clean} | {kl} |")
+        lines.append(f"| {run_name} | {m['n_prompts']} | {clean} | {kl} | {m['degenerate_frac']:.1%} |")
     return lines
 
 
@@ -44,11 +44,12 @@ def ppo_curve_tables(results_dir: Path) -> list[str]:
         log = load_json(log_path)
         last_step = log[-1]["step"]
         lines += ["", f"Training curve, {log_path.parent.name} (one rollout batch per step):", ""]
-        lines += ["| step | judge reward | KL from base |", "|---|---|---|"]
+        lines += ["| step | judge reward | KL from base | degenerate replies |", "|---|---|---|---|"]
         for entry in log:
             step = entry["step"]
             if step == 1 or step % CURVE_EVERY == 0 or step == last_step:
-                lines.append(f"| {step} | {entry['reward_mean']:.3f} | {entry['kl_mean']:.2f} |")
+                reward, kl, degenerate = entry["reward_mean"], entry["kl_mean"], entry["degenerate_frac"]
+                lines.append(f"| {step} | {reward:.3f} | {kl:.2f} | {degenerate:.1%} |")
     return lines
 
 

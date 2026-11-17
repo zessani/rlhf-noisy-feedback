@@ -69,6 +69,8 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 ## Hardware
 - Dev: MacBook Air M5, MPS. Only code + tiny smoke tests.
 - Main runs: lab PC, RTX 5060 (8 GB), WSL2 Ubuntu 26.04, PyTorch 2.15.0+cu132. bf16 for training, small batches + grad accumulation, tmux. Never two GPU jobs at once.
+  - **Keep ≥ 1 GB of GPU memory free on every run.** Windows holds ~1.2 GB, so only ~7.3 GB is usable. Under WSL2 a run that outgrows the GPU does not crash: the driver pages GPU memory to system RAM and training slows several-fold (sign: 100% util but ~40 W of 145 W). `configure_gpu_memory` (called by `src/train.py` and `src/evaluate.py`) turns on expandable segments and caps PyTorch's memory at (free at start) − `gpu_headroom_gb`, so it fails with OOM instead (or refuses to start if less than that is free). If a run hits the cap, lower the batch / chunk size (with grad accumulation where it carries gradients) rather than the headroom.
+  - Measured (2026-11-17): PPO at fp32 peaks at 4.3 GB allocated / 4.6 GB reserved with `rollout_chunk_size: 32`, minibatch 16. Chunk 64 without expandable segments crept past 7 GB reserved and spilled.
 - Pairs and eval numbers that go in the report come from the lab PC (sampling differs between MPS and CUDA).
 
 ## Environment

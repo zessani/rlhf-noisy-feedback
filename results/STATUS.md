@@ -8,8 +8,14 @@ decisions with their reasons. All numbers are from the lab PC (RTX 5060, CUDA).
 - Done: generation check (errors ~1e-4 nats), unit tests, base eval, DPO 0% noise seed 0,
   PPO trials 0 (baseline), A (adaptive KL, dropped), B (256 replies, kept), C (+ early stopping, kept).
 - Collapse fixed at 100 steps by trial C. No per-prompt baseline needed.
-- Running: `ppo_judge_s0`, the full 300-step run with the frozen trial C config (~65 min), then the
-  summary table (`results/summary.md`).
+- Done: `ppo_judge_s0` (300 steps): clean reward 5.27 ± 0.02, KL 10.83, 0% degenerate, 64 min.
+  Reward vs KL for DPO and PPO checkpoints (steps 1–10, 50–300): `results/ppo_vs_dpo_kl.md`.
+- Running overnight (`logs/queue.txt`; each run is pushed when it finishes):
+  - DPO seeds 1 and 2
+  - PPO early-steps runs for seeds 1 and 2
+  - `ppo_judge` seeds 1 and 2 (300 steps)
+  - checkpoint evals for seeds 1 and 2, then the summary
+- Waiting on Zayyan: which PPO step count to compare with DPO (see `results/ppo_vs_dpo_kl.md`).
 - Saving: every finished run is committed and pushed to `lab-pc` right away
   (`scripts/run_queue.sh` does this automatically after each job).
 - Seeds 1 and 2 of `ppo_judge` not started: first check that seed 0 stays stable over 300 steps.
@@ -94,7 +100,12 @@ Trial B, training curve:
     is fixed". It runs with the frozen trial C config. Checkpoints every 10 steps and the degenerate
     metric will show any late collapse, and the run resumes if it is interrupted. If it does collapse
     after step 100, the checkpoints let us compare the steps before and after.
-15. **Saving, resuming and skipping (added while you were away):**
+15. **To match DPO's KL, I added a short PPO run with a checkpoint at every step**
+    (`configs/ppo_trials/early_steps.yaml`). PPO's eval KL is already 15.7 at step 10, so the
+    every-10/50-step checkpoints of the main run never get near DPO's 2.18. Its first try failed: I
+    built that config with the wrong number of header lines removed, which dropped `method` and
+    `noise_type`. Fixed in f041b4d.
+16. **Saving, resuming and skipping (added while you were away):**
     - `scripts/run_queue.sh` runs jobs one at a time, and commits and pushes `results/` after each job
       that succeeds.
     - `src/train.py` skips a run that already has `results/<run>/eval_metrics.json`. `--force` reruns

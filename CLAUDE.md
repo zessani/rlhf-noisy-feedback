@@ -22,6 +22,11 @@ Does the answer change when the noise is realistic (patterned) instead of random
   - PPO: train a reward model on the (noisy) pairs, then PPO against it.
     - **Our own minimal PPO** (TRL 1.17.1 has no PPO): rollouts, value head, GAE, clipped policy loss, per-token KL penalty in the reward. Lives in `src/ppo.py`.
     - Validate it first with the judge as the reward (the upper-bound run). Only then plug in the RM.
+    - Design (in `src/ppo.py`): value head = one linear layer on the shared GPT-2 trunk; reward = judge log-odds at the last token − `kl_coef` × per-token log-ratio to the frozen base model; rollouts use the eval reply length and sampling settings.
+    - PPO runs in **fp32 with dropout off** (model in eval mode), not bf16: the ratio and the KL penalty are differences of log-probs, and the rollout and the update must see the same distribution. GPT-2 small fits in 8 GB at fp32.
+    - `reward: judge` in `configs/ppo.yaml` selects the upper-bound run; it is named `ppo_judge_s<seed>` (no noise part, since it uses no labels).
+    - Hyperparameters in `configs/ppo.yaml` are initial guesses: tune once on the lab PC, then freeze.
+    - **Known issue (Mac, 60-step trials, seed 0, 2026-11-14): not stable past ~35 steps.** Reward reaches ~4.7 by step 20–30 at KL ~11–14, then on strongly negative prompts replies collapse into one repeated word ("stupid stupid…"), and KL jumps past 20. A loop is nearly free in KL (base GPT-2 also continues a repeated word) while the judge is at its floor (~−5) anyway, and the value head under-predicts those states, so loop tokens get positive advantages. `kl_coef` 0.2 made it worse. Fix or stop early before the 300-step run.
   - GRPO: same reward model, TRL `GRPOTrainer`.
     - Later idea (not now): once PPO works, implement GRPO in the same loop for a fairer comparison.
   - DPO: TRL `DPOTrainer` on the (noisy) pairs. Also a from-scratch DPO loss, checked against TRL.
@@ -81,6 +86,9 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 - Lint + format: `ruff check --fix . && ruff format .`
 - Build data (lab PC): `python -m src.data`
 - Train + eval one run: `python -m src.train --method dpo [--seed 1] [--noise_type random --noise_rate 0.1]`
+- PPO with the judge as reward: `python -m src.train --method ppo` (smoke: add `--smoke`)
+- Lab PC, full judge-reward PPO run + eval + summary + commit + push to `lab-pc`: `bash scripts/run_ppo.sh [seed]`
+- Summary table of all runs (writes `results/summary.md`): `python -m scripts.summarize_results`
 - Mac smoke test: `python -m src.train --method dpo --smoke` (uses `data_smoke/`, which comes from `python -m src.data --n_train 64 --n_val 16 --n_eval 16 --out_dir data_smoke`)
 - Eval only: `python -m src.evaluate --policy <dir or HF name> --run_name <name>`
 - KL validity check (every new machine): `python -m scripts.check_generation`
@@ -101,6 +109,8 @@ src/dpo_scratch.py  # own DPO loss (Zayyan writes it; Claude guides + reviews)
 src/evaluate.py     # clean reward, KL, RM score on the 500 fixed prompts
 tests/              # unit tests for the key math on tiny hand-checked inputs
 scripts/check_generation.py  # verifies sampling vs log-prob consistency (KL validity)
+scripts/run_ppo.sh  # lab PC: judge-reward PPO train + eval, then commit + push results
+scripts/summarize_results.py  # table of clean reward and KL per run -> results/summary.md
 scripts/sweep.sh    # loops over methods × noise × seeds
 results/            # metrics JSON per run
 analysis/plots.py   # the 3 final graphs

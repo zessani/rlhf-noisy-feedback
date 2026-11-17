@@ -58,6 +58,8 @@ def main() -> None:
         all_ok = all_ok and abs(error) < TOLERANCE
         print(f"{prompt!r:50} generate={gen_logp[row].item():9.4f} ours={ours[row]:9.4f} error={error:8.5f}")
     print("PASS" if all_ok else "FAIL")
+    if not all_ok:
+        raise SystemExit(1)  # non-zero exit, so scripts/run_ppo.sh stops before training
 
 
 if __name__ == "__main__":

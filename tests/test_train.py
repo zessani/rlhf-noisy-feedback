@@ -36,6 +36,11 @@ def test_make_run_name():
     assert make_run_name(run_cfg, smoke=True) == "smoke_dpo_random_0.1_s2"
 
 
+def test_make_run_name_judge_reward_has_no_noise_part():
+    run_cfg = {"method": "ppo", "reward": "judge", "noise_type": "none", "noise_rate": 0.0, "seed": 1}
+    assert make_run_name(run_cfg, smoke=False) == "ppo_judge_s1"
+
+
 def test_check_no_trailing_eos_raises_on_eos():
     clean = Dataset.from_list([{"chosen_ids": [1, 2], "rejected_ids": [3]}])
     check_no_trailing_eos(clean, EOS)  # no error

@@ -1,0 +1,25 @@
+# PPO run. Override seed from the command line.
+method: ppo
+noise_type: none
+noise_rate: 0.0
+seed: 0
+
+# Where the reward comes from. judge = the gold scorer itself (the upper-bound run, no
+# reward model, so label noise does not apply). The reward-model option comes later.
+reward: judge
+
+# Initial guesses, to be tuned once on the lab PC and then frozen.
+ppo:
+  total_steps: 300              # PPO iterations; each one = 1 rollout batch + a few epochs of updates
+  rollout_batch_size: 64        # prompts (= replies) sampled per iteration
+  ppo_epochs: 4                 # passes over each rollout batch
+  minibatch_size: 16            # replies per gradient step
+  learning_rate: 1.0e-5         # policy (GPT-2 trunk + LM head)
+  value_learning_rate: 1.0e-4   # value head: starts at zero, so it needs to learn faster
+  gamma: 1.0                    # discount; 1.0 because replies are short and the reward comes at the end
+  gae_lambda: 0.95              # GAE bias/variance knob: 1 = Monte Carlo, 0 = one-step TD
+  clip_range: 0.2               # epsilon in the clipped loss: ratio stays within [0.8, 1.2]
+  vf_coef: 0.1                  # weight of the value loss in the total loss
+  kl_coef: 0.1                  # reward penalty per nat of KL from the base model
+  max_grad_norm: 1.0            # gradient clipping
+  log_every: 10                 # print a progress line every this many iterations

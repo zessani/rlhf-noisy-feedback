@@ -4,6 +4,7 @@ Usage:
     python -m src.train --method dpo                       # full run (lab PC), configs/dpo.yaml
     python -m src.train --method dpo --seed 1              # override seed / noise from the sweep
     python -m src.train --method dpo --smoke               # Mac smoke test: tiny data, few steps, no W&B
+    python -m src.train --method ppo                       # PPO with the judge as reward, configs/ppo.yaml
 
 Outputs:
     checkpoints/<run_name>/            trained policy (not in git)
@@ -25,13 +26,21 @@ from trl import DPOConfig, DPOTrainer
 
 from src.common import load_config, load_policy_tokenizer, read_jsonl, set_seed
 from src.evaluate import evaluate, print_summary, save_eval_results
+from src.ppo import train_ppo
 
-METHODS = ["dpo"]  # ppo and grpo come next
+METHODS = ["dpo", "ppo"]  # grpo comes next
 
 
 def make_run_name(run_cfg: dict, smoke: bool) -> str:
-    """Unique, readable name for a run, e.g. dpo_random_0.1_s0 (prefixed smoke_ for smoke tests)."""
-    name = f"{run_cfg['method']}_{run_cfg['noise_type']}_{run_cfg['noise_rate']}_s{run_cfg['seed']}"
+    """Unique, readable name for a run, e.g. dpo_random_0.1_s0 (prefixed smoke_ for smoke tests).
+
+    PPO with the judge as reward uses no preference labels, so its name has no
+    noise part: ppo_judge_s0.
+    """
+    if run_cfg.get("reward") == "judge":
+        name = f"{run_cfg['method']}_judge_s{run_cfg['seed']}"
+    else:
+        name = f"{run_cfg['method']}_{run_cfg['noise_type']}_{run_cfg['noise_rate']}_s{run_cfg['seed']}"
     return f"smoke_{name}" if smoke else name
 
 
@@ -125,7 +134,7 @@ def save_run_files(out_dir: Path, run_cfg: dict, base_cfg: dict, log_history: li
 
 
 def log_eval_to_wandb(metrics: dict) -> None:
-    """Add the final eval numbers to the W&B run the trainer opened, then close it."""
+    """Add the final eval numbers to the W&B run that training opened, then close it."""
     if wandb.run is None:
         return
     keys = ["clean_reward_mean", "clean_reward_se", "kl_mean", "kl_se", "rm_score_mean"]
@@ -166,7 +175,11 @@ def main() -> None:
     print(f"run={run_name} data={data_dir}")
 
     pairs = read_jsonl(data_dir / "train_pairs.jsonl")
-    log_history = train_dpo(run_cfg, base_cfg, pairs, ckpt_dir, run_name, args.smoke)
+    if run_cfg["method"] == "dpo":
+        log_history = train_dpo(run_cfg, base_cfg, pairs, ckpt_dir, run_name, args.smoke)
+    else:
+        prompts = [pair["prompt"] for pair in pairs]  # PPO only uses the prompts, not the replies
+        log_history = train_ppo(run_cfg, base_cfg, prompts, ckpt_dir, run_name, args.smoke)
     save_run_files(results_dir, run_cfg, base_cfg, log_history)
 
     n_eval = base_cfg["smoke"]["n_eval_prompts"] if args.smoke else None

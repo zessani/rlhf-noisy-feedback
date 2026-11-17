@@ -58,31 +58,39 @@ def right_pad(seqs: list[list[int]], pad_id: int, device: torch.device) -> tuple
     return input_ids.to(device), attention_mask.to(device)
 
 
-def next_token_logprobs(
-    model: PreTrainedModel,
-    input_ids: torch.Tensor,
-    attention_mask: torch.Tensor,
-    eos_id: int,
-) -> torch.Tensor:
+def eos_masked_logprobs(logits: torch.Tensor, input_ids: torch.Tensor, eos_id: int) -> torch.Tensor:
     """Log-prob of each actual next token, with EOS removed from the distribution.
 
     Generation blocks EOS (min_new_tokens), so replies are sampled from
     pi(y_t | .) renormalized over all tokens except EOS. We compute log-probs
     under that same distribution: set the EOS logit to -inf, then log_softmax.
+    Shared by eval (KL) and PPO (ratio and KL penalty), so both use one definition.
 
-    Inputs: input_ids, attention_mask (B, T). Output: (B, T-1), where entry t is
-    log p(token t+1 | tokens 0..t).
+    Inputs: logits (B, T, V) from a forward pass on input_ids (B, T).
+    Output: (B, T-1), where entry t is log p(token t+1 | tokens 0..t).
     """
-    logits = model(input_ids=input_ids, attention_mask=attention_mask).logits.float()  # (B, T, V)
-    logits = logits[:, :-1]  # position t predicts token t+1
-    # masked_fill returns a new tensor (not in place), so this stays safe if
-    # PPO later calls it with gradients on.
+    logits = logits.float()[:, :-1]  # position t predicts token t+1
+    # masked_fill returns a new tensor (not in place), so gradients still flow in PPO.
     is_eos = torch.zeros(logits.shape[-1], dtype=torch.bool, device=logits.device)
     is_eos[eos_id] = True
     logits = logits.masked_fill(is_eos, float("-inf"))
     logp = F.log_softmax(logits, dim=-1)  # (B, T-1, V)
     targets = input_ids[:, 1:].unsqueeze(-1)  # (B, T-1, 1)
     return logp.gather(-1, targets).squeeze(-1)  # (B, T-1)
+
+
+def next_token_logprobs(
+    model: PreTrainedModel,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    eos_id: int,
+) -> torch.Tensor:
+    """Run the model and return the EOS-masked log-prob of each actual next token.
+
+    Inputs: input_ids, attention_mask (B, T). Output: (B, T-1), see eos_masked_logprobs.
+    """
+    logits = model(input_ids=input_ids, attention_mask=attention_mask).logits  # (B, T, V)
+    return eos_masked_logprobs(logits, input_ids, eos_id)
 
 
 @torch.no_grad()

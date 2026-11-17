@@ -6,6 +6,7 @@
   "clean_reward_se": 0.1421243766549599,
   "kl_mean": 0.0,
   "kl_se": 0.0,
+  "degenerate_frac": 0.0,
   "rm_score_mean": null,
   "rm_score_se": null,
   "eval_settings": {
@@ -19,7 +20,7 @@
     "top_p": 1.0
   },
   "device": "cuda",
-  "git_commit": "768d084",
+  "git_commit": "79ad236",
   "versions": {
     "torch": "2.15.0+cu132",
     "transformers": "5.22.2",

@@ -2,6 +2,8 @@
 # Purpose: PPO checkpoints whose KL is comparable to DPO's (~2 nats); PPO's KL is ~15 by step 10.
 # Same seed and constant learning rate, so steps 1-10 match the first 10 steps of ppo_judge_s0.
 tag: early
+method: ppo
+noise_type: none
 noise_rate: 0.0
 seed: 0
 

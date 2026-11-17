@@ -10,3 +10,6 @@ checkpoints/
 # smoke-test outputs
 data_smoke/
 results/smoke*/
+
+# console logs of scripts/run_queue.sh
+logs/

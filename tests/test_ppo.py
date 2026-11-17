@@ -1,6 +1,7 @@
 """Unit tests for the PPO math in src/ppo.py, on tiny inputs worked out by hand."""
 
 import math
+import random
 
 import pytest
 import torch
@@ -8,10 +9,13 @@ from transformers import GPT2Config, GPT2LMHeadModel
 
 from src.evaluate import response_logprobs, right_pad
 from src.ppo import (
+    TRAIN_STATE_FILE,
     Rollout,
     approx_kl_to_old,
     compute_gae,
     compute_rewards,
+    find_resume_checkpoint,
+    load_train_state,
     make_optimizer,
     make_value_head,
     normalize_advantages,
@@ -19,6 +23,7 @@ from src.ppo import (
     ppo_policy_loss,
     ppo_update,
     response_positions,
+    save_train_state,
     score_rollout,
     update_kl_coef,
     value_loss,
@@ -217,3 +222,51 @@ def test_ppo_update_early_stopping(max_approx_kl, expected_epochs):
     stats = ppo_update(policy, value_head, optimizer, rollout, ppo_cfg, eos_id)
     assert stats["epochs_run"] == expected_epochs
     assert stats["approx_kl"] > 0
+
+
+def test_train_state_round_trip_and_newest_checkpoint(tmp_path):
+    # Save after step 10 and step 20; resuming must pick step 20, continue at step 21, and
+    # restore the optimizer, KL coefficient, log and prompt RNG exactly. Only step 20 keeps a train state.
+    torch.manual_seed(0)
+    value_head = make_value_head(hidden_size=4)
+    cfg = {"learning_rate": 1e-3, "value_learning_rate": 1e-3}
+    optimizer = torch.optim.Adam(value_head.parameters(), lr=1e-3)
+    value_head(torch.randn(2, 4)).sum().backward()
+    optimizer.step()  # gives Adam some state to save
+    prompt_rng = random.Random(0)
+    run_cfg = {"seed": 0, "ppo": cfg}
+    for step in (10, 20):
+        step_dir = tmp_path / f"step_{step:04d}"
+        step_dir.mkdir()
+        torch.save(value_head.state_dict(), step_dir / "value_head.pt")
+        save_train_state(step_dir, step, optimizer, 0.25, [{"step": step}], prompt_rng, run_cfg)
+    expected_next_prompts = random.Random()
+    expected_next_prompts.setstate(prompt_rng.getstate())
+
+    resume_dir = find_resume_checkpoint(tmp_path)
+    assert resume_dir == tmp_path / "step_0020"
+    assert not (tmp_path / "step_0010" / TRAIN_STATE_FILE).exists()  # older train states are deleted
+
+    new_head = make_value_head(hidden_size=4)
+    new_optimizer = torch.optim.Adam(new_head.parameters(), lr=1e-3)
+    new_rng = random.Random(123)
+    next_step, kl_coef, log = load_train_state(resume_dir, new_head, new_optimizer, new_rng, run_cfg)
+    assert (next_step, kl_coef, log) == (21, 0.25, [{"step": 20}])
+    assert torch.equal(new_head.weight, value_head.weight)
+    assert new_optimizer.state_dict()["state"][0]["step"] == optimizer.state_dict()["state"][0]["step"]
+    assert new_rng.random() == expected_next_prompts.random()
+
+
+def test_load_train_state_refuses_changed_config(tmp_path):
+    value_head = make_value_head(hidden_size=4)
+    optimizer = torch.optim.Adam(value_head.parameters())
+    step_dir = tmp_path / "step_0010"
+    step_dir.mkdir()
+    torch.save(value_head.state_dict(), step_dir / "value_head.pt")
+    save_train_state(step_dir, 10, optimizer, 0.1, [], random.Random(0), {"seed": 0})
+    with pytest.raises(ValueError):
+        load_train_state(step_dir, value_head, optimizer, random.Random(0), {"seed": 1})
+
+
+def test_find_resume_checkpoint_none_when_empty(tmp_path):
+    assert find_resume_checkpoint(tmp_path) is None

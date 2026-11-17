@@ -311,9 +311,10 @@ def evaluate(
 def save_eval_results(out_dir: Path, metrics: dict, rows: list[dict]) -> None:
     """Write eval_metrics.json and eval_generations.jsonl into out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_jsonl(out_dir / "eval_generations.jsonl", rows)
+    # Metrics last: src/train.py treats a run with eval_metrics.json as finished.
     with open(out_dir / "eval_metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
-    write_jsonl(out_dir / "eval_generations.jsonl", rows)
 
 
 def print_summary(metrics: dict) -> None:

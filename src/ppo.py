@@ -35,6 +35,7 @@ from src.common import GB, Judge, generate_fixed_length, get_device, load_policy
 from src.evaluate import degenerate_flags, eos_masked_logprobs, next_token_logprobs, right_pad
 
 ADVANTAGE_EPS = 1e-8  # avoids dividing by zero when normalizing advantages
+TRAIN_STATE_FILE = "train_state.pt"  # in the newest step_XXXX checkpoint: what a resumed run needs
 KL_ERROR_CLIP = 0.2  # adaptive KL: the proportional error is clipped to [-0.2, 0.2] (Ziegler et al. 2019)
 
 
@@ -391,6 +392,74 @@ def save_checkpoint(
     torch.save(value_head.state_dict(), out_dir / "value_head.pt")
 
 
+def save_train_state(
+    step_dir: Path,
+    step: int,
+    optimizer: torch.optim.Optimizer,
+    kl_coef: float,
+    log_history: list[dict],
+    prompt_rng: random.Random,
+    run_cfg: dict,
+) -> None:
+    """Save everything besides the weights that resuming after `step` needs, into step_dir.
+
+    That is the optimizer (Adam moments), the KL coefficient, the log so far, and the
+    random-number states (which prompts come next, and the sampling of replies), so a
+    resumed run continues as if it had never stopped. Adam's state is ~1 GB, so only the
+    newest checkpoint keeps a train state: older ones are deleted here.
+    """
+    state = {
+        "step": step,
+        "optimizer": optimizer.state_dict(),
+        "kl_coef": kl_coef,
+        "log_history": log_history,
+        "prompt_rng": prompt_rng.getstate(),
+        "torch_rng": torch.get_rng_state(),
+        "cuda_rng": torch.cuda.get_rng_state() if torch.cuda.is_available() else None,
+        "run_cfg": run_cfg,
+    }
+    # Write to a temporary name, then rename: a crash mid-write cannot leave a broken train state behind.
+    tmp_path = step_dir / f"{TRAIN_STATE_FILE}.tmp"
+    torch.save(state, tmp_path)
+    tmp_path.replace(step_dir / TRAIN_STATE_FILE)
+    for old_state in step_dir.parent.glob(f"step_*/{TRAIN_STATE_FILE}"):
+        if old_state.parent != step_dir:
+            old_state.unlink()
+
+
+def find_resume_checkpoint(ckpt_dir: Path) -> Path | None:
+    """The newest step_XXXX checkpoint in ckpt_dir that has a train state, or None if there is none."""
+    states = sorted(ckpt_dir.glob(f"step_*/{TRAIN_STATE_FILE}"))  # zero-padded names sort by step
+    return states[-1].parent if states else None
+
+
+def load_train_state(
+    step_dir: Path,
+    value_head: nn.Linear,
+    optimizer: torch.optim.Optimizer,
+    prompt_rng: random.Random,
+    run_cfg: dict,
+) -> tuple[int, float, list[dict]]:
+    """Restore a run saved by save_checkpoint + save_train_state (the policy weights are loaded by the caller).
+
+    Refuses to resume if the run config changed since the checkpoint was written.
+    Inputs: the checkpoint folder, the freshly built value head, optimizer and prompt RNG
+    (restored in place), the current run config.
+    Outputs: (the next step to run, the KL coefficient, the log so far).
+    """
+    state = torch.load(step_dir / TRAIN_STATE_FILE, map_location="cpu")
+    if state["run_cfg"] != run_cfg:
+        raise ValueError(f"Config changed since {step_dir} was saved. Rerun with --force to start over.")
+    device = next(value_head.parameters()).device
+    value_head.load_state_dict(torch.load(step_dir / "value_head.pt", map_location=device))
+    optimizer.load_state_dict(state["optimizer"])
+    prompt_rng.setstate(state["prompt_rng"])
+    torch.set_rng_state(state["torch_rng"])
+    if state["cuda_rng"] is not None:
+        torch.cuda.set_rng_state(state["cuda_rng"])
+    return state["step"] + 1, state["kl_coef"], state["log_history"]
+
+
 def peak_gpu_memory_gb(device: torch.device) -> tuple[float, float]:
     """Peak GPU memory so far in this run, in GB: (allocated by tensors, reserved by PyTorch's cache).
 
@@ -428,11 +497,14 @@ def train_ppo(
     ckpt_dir: Path,
     run_name: str,
     smoke: bool,
+    resume: bool,
 ) -> list[dict]:
     """Train the policy with PPO against the judge and save it to ckpt_dir.
 
-    Inputs: configs, the training prompts, where to save, and the smoke flag
-    (few iterations, no W&B). Output: one log entry per PPO iteration.
+    If resume is True and ckpt_dir has a checkpoint with a train state (from a run
+    that crashed or was stopped), training continues from there.
+    Inputs: configs, the training prompts, where to save, the smoke flag (few
+    iterations, no W&B), the resume flag. Output: one log entry per PPO iteration.
     """
     if run_cfg["reward"] != "judge":
         raise NotImplementedError("Only reward: judge works so far; the reward model comes later.")
@@ -443,8 +515,10 @@ def train_ppo(
 
     # fp32 and eval mode (dropout off): the rollout and the update must see the same
     # distribution, otherwise the ratio would not start at exactly 1.
+    resume_dir = find_resume_checkpoint(ckpt_dir) if resume else None
+    policy_path = resume_dir or base_cfg["policy_model"]
     tok = load_policy_tokenizer(base_cfg["policy_model"])
-    policy = AutoModelForCausalLM.from_pretrained(base_cfg["policy_model"], dtype=torch.float32).to(device).eval()
+    policy = AutoModelForCausalLM.from_pretrained(policy_path, dtype=torch.float32).to(device).eval()
     ref = AutoModelForCausalLM.from_pretrained(base_cfg["policy_model"], dtype=torch.float32).to(device).eval()
     ref.requires_grad_(False)  # frozen pi_ref
     value_head = make_value_head(policy.config.hidden_size).to(device)
@@ -457,7 +531,11 @@ def train_ppo(
     batch_size = min(ppo_cfg["rollout_batch_size"], len(prompts))
     kl_coef = ppo_cfg["kl_coef"]  # fixed, unless kl_target turns on the adaptive controller
     log_history = []
-    for step in range(1, total_steps + 1):
+    first_step = 1
+    if resume_dir is not None:
+        first_step, kl_coef, log_history = load_train_state(resume_dir, value_head, optimizer, prompt_rng, run_cfg)
+        print(f"Resuming from {resume_dir}: continuing at step {first_step}")
+    for step in range(first_step, total_steps + 1):
         batch_prompts = prompt_rng.sample(prompts, batch_size)
         rollout = collect_rollout(policy, value_head, ref, judge, tok, batch_prompts, kl_coef, ppo_cfg, base_cfg)
         update_stats = ppo_update(policy, value_head, optimizer, rollout, ppo_cfg, tok.eos_token_id)
@@ -479,7 +557,9 @@ def train_ppo(
         if ppo_cfg["kl_target"] is not None:
             kl_coef = update_kl_coef(kl_coef, rollout.kl_mean, ppo_cfg["kl_target"], batch_size, ppo_cfg["kl_horizon"])
         if step % ppo_cfg["save_every"] == 0:
-            save_checkpoint(policy, value_head, tok, ckpt_dir / f"step_{step:04d}")
+            step_dir = ckpt_dir / f"step_{step:04d}"
+            save_checkpoint(policy, value_head, tok, step_dir)
+            save_train_state(step_dir, step, optimizer, kl_coef, log_history, prompt_rng, run_cfg)
 
     save_checkpoint(policy, value_head, tok, ckpt_dir)
     return log_history

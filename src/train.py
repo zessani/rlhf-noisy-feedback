@@ -5,6 +5,10 @@ Usage:
     python -m src.train --method dpo --seed 1              # override seed / noise from the sweep
     python -m src.train --method dpo --smoke               # Mac smoke test: tiny data, few steps, no W&B
     python -m src.train --method ppo                       # PPO with the judge as reward, configs/ppo.yaml
+    python -m src.train --method ppo --force               # rerun from scratch even if results exist
+
+A run whose results/<run_name>/eval_metrics.json exists is skipped. A PPO run that
+stopped early resumes from its newest checkpoints/<run_name>/step_XXXX.
 
 Outputs:
     checkpoints/<run_name>/            trained policy (not in git)
@@ -16,6 +20,7 @@ Outputs:
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 
 import torch
@@ -155,14 +160,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--noise_rate", type=float)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--smoke", action="store_true", help="tiny Mac smoke test")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="rerun even if results exist: deletes this run's checkpoints and starts from scratch",
+    )
     return parser.parse_args()
 
 
+def already_finished(results_dir: Path, run_cfg: dict) -> bool:
+    """True if this run has already been trained and evaluated (its eval_metrics.json exists).
+
+    Raises if those results came from a different run config (e.g. a trial config edited
+    after it ran), so that changed settings are never silently skipped.
+    """
+    if not (results_dir / "eval_metrics.json").exists():
+        return False
+    with open(results_dir / "run_config.json") as f:
+        saved_run_cfg = json.load(f)["run"]
+    if saved_run_cfg != run_cfg:
+        raise ValueError(f"{results_dir} has results from a different config. Rerun with --force to replace them.")
+    return True
+
+
 def main() -> None:
-    """Train one run end to end: load pairs, train, save, evaluate, write results."""
+    """Train one run end to end: load pairs, train, save, evaluate, write results.
+
+    A run that already has results is skipped, and a PPO run that crashed resumes
+    from its newest checkpoint; --force starts over instead.
+    """
     args = parse_args()
     base_cfg = load_config(args.base_config)
-    configure_gpu_memory(base_cfg["gpu_headroom_gb"])
     run_cfg = load_config(args.config or f"configs/{args.method}.yaml")
     for key in ("noise_type", "noise_rate", "seed"):
         if getattr(args, key) is not None:
@@ -174,6 +202,13 @@ def main() -> None:
     data_dir = Path(base_cfg["smoke"]["data_dir"] if args.smoke else base_cfg["data"]["out_dir"])
     ckpt_dir = Path(base_cfg["checkpoints_dir"]) / run_name
     results_dir = Path(base_cfg["results_dir"]) / run_name
+    if not args.force and not args.smoke and already_finished(results_dir, run_cfg):  # smoke tests always rerun
+        print(f"{run_name} already has results in {results_dir}: skipping (use --force to rerun)")
+        return
+    start_over = args.force or args.smoke  # smoke tests never resume from an old smoke run
+    if start_over and ckpt_dir.exists():
+        shutil.rmtree(ckpt_dir)
+    configure_gpu_memory(base_cfg["gpu_headroom_gb"])
     os.environ["WANDB_PROJECT"] = base_cfg["wandb_project"]  # read by the HF W&B integration
     set_seed(run_cfg["seed"])
     print(f"run={run_name} data={data_dir}")
@@ -183,7 +218,7 @@ def main() -> None:
         log_history = train_dpo(run_cfg, base_cfg, pairs, ckpt_dir, run_name, args.smoke)
     else:
         prompts = [pair["prompt"] for pair in pairs]  # PPO only uses the prompts, not the replies
-        log_history = train_ppo(run_cfg, base_cfg, prompts, ckpt_dir, run_name, args.smoke)
+        log_history = train_ppo(run_cfg, base_cfg, prompts, ckpt_dir, run_name, args.smoke, resume=not start_over)
     save_run_files(results_dir, run_cfg, base_cfg, log_history)
 
     n_eval = base_cfg["smoke"]["n_eval_prompts"] if args.smoke else None

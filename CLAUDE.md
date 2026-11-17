@@ -90,6 +90,8 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 - Train + eval one run: `python -m src.train --method dpo [--seed 1] [--noise_type random --noise_rate 0.1]`
 - PPO with the judge as reward: `python -m src.train --method ppo` (smoke: add `--smoke`)
 - Lab PC, full judge-reward PPO run + eval + summary + commit + push to `lab-pc`: `bash scripts/run_ppo.sh [seed]`
+- Lab PC, any list of runs, one at a time, committing + pushing `results/` after each finished one (in tmux): `bash scripts/run_queue.sh "python -m src.train ..." "python -m src.train ..."`
+  - `src/train.py` skips runs that already have `results/<run>/eval_metrics.json` (errors if their config differs), and a PPO run resumes from its newest `checkpoints/<run>/step_XXXX` (with `train_state.pt`). `--force` deletes the run's checkpoints and starts over.
 - Summary table of all runs (writes `results/summary.md`): `python -m scripts.summarize_results`
 - Mac smoke test: `python -m src.train --method dpo --smoke` (uses `data_smoke/`, which comes from `python -m src.data --n_train 64 --n_val 16 --n_eval 16 --out_dir data_smoke`)
 - Eval only: `python -m src.evaluate --policy <dir or HF name> --run_name <name>`

@@ -1,9 +1,17 @@
 """Unit tests for the small data-format helpers in src/train.py."""
 
+import json
+
 import pytest
 from datasets import Dataset
 
-from src.train import check_no_trailing_eos, make_run_name, pairs_to_preference_rows, strip_trailing_eos
+from src.train import (
+    already_finished,
+    check_no_trailing_eos,
+    make_run_name,
+    pairs_to_preference_rows,
+    strip_trailing_eos,
+)
 
 EOS = 50256
 
@@ -52,3 +60,13 @@ def test_check_no_trailing_eos_raises_on_eos():
     dirty = Dataset.from_list([{"chosen_ids": [1, EOS], "rejected_ids": [3]}])
     with pytest.raises(ValueError):
         check_no_trailing_eos(dirty, EOS)
+
+
+def test_already_finished(tmp_path):
+    run_cfg = {"method": "ppo", "seed": 0}
+    assert not already_finished(tmp_path, run_cfg)
+    (tmp_path / "run_config.json").write_text(json.dumps({"run": run_cfg, "base": {}}))
+    (tmp_path / "eval_metrics.json").write_text("{}")
+    assert already_finished(tmp_path, run_cfg)
+    with pytest.raises(ValueError):  # same run name, edited config: must not be skipped silently
+        already_finished(tmp_path, {"method": "ppo", "seed": 0, "ppo": {"total_steps": 5}})

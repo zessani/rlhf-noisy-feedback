@@ -5,10 +5,12 @@ decisions with their reasons. All numbers are from the lab PC (RTX 5060, CUDA).
 
 ## Current status
 
-- Done: generation check (errors ~1e-4 nats), 32 unit tests, base eval, DPO 0% noise seed 0,
-  PPO trials 0 (baseline) and A (adaptive KL).
-- Running: PPO trial B (256 replies per rollout, fixed KL coefficient).
-- Next: trial C (early stopping), then the per-prompt baseline only if C still collapses.
+- Done: generation check (errors ~1e-4 nats), unit tests, base eval, DPO 0% noise seed 0,
+  PPO trials 0 (baseline), A (adaptive KL, dropped) and B (256 replies, kept).
+- Next: trial C (trial B + early stopping at approx KL 0.04). Then the per-prompt baseline,
+  only if C still collapses.
+- Saving: every finished run is committed and pushed to `lab-pc` right away
+  (`scripts/run_queue.sh` does this automatically after each job).
 - Not run, on purpose: the 300-step PPO config (`configs/ppo.yaml`), until the collapse is fixed.
 
 ## Results so far (eval on the 500 fixed prompts)
@@ -19,9 +21,17 @@ decisions with their reasons. All numbers are from the lab PC (RTX 5060, CUDA).
 | dpo_none_0.0_s0 | 3.18 ± 0.11 | 2.18 ± 0.09 | 0.0% | 110 s |
 | ppo_judge_s0_trial_0 (baseline, 100 steps) | 4.43 ± 0.12 | 14.19 | 7.8% | ~5 min |
 | ppo_judge_s0_trial_a (adaptive KL, target 6) | 4.46 | 27.11 | 76.4% | ~5 min |
+| ppo_judge_s0_trial_b (trial 0 + 256 replies per rollout) | **5.23 ± 0.03** | **12.58 ± 0.22** | **2.6%** | 22 min |
 
 "Degenerate" = the reply ends in a repeated-token loop (last 16 tokens periodic with period ≤ 4).
 Trial A's high clean reward is reward hacking: the judge scores "LOVED IT!!!!!!!!…" at about +4.4.
+
+Trial B, training curve:
+- Loops peaked at 9% of rollout replies (step 22), then settled at 2–3%.
+- Judge reward plateaued at 5.1–5.3 from step 30, with KL steady at 12–13.
+- Replies are readable.
+- The remaining loops are "worst!!!!!!…" on negative prompts, which the judge still rewards
+  (+2.7 to +4.1).
 
 ## Decisions and why
 
@@ -60,8 +70,31 @@ Trial A's high clean reward is reward hacking: the judge scores "LOVED IT!!!!!!!
 9. **Trials build only on changes that helped.** The queued trial B was "A + 256 replies". I stopped
    it a few seconds in and reran B as "trial 0 + 256 replies" with the fixed `kl_coef`, so each trial
    still adds one change to the best config so far.
-10. **Trial C threshold: `max_approx_kl = 0.015` nats per token**, checked once per epoch with the k3
-    estimator. In trial 0, mean approx KL per iteration was ~0.009–0.011 while healthy (steps 1–40)
-    and ~0.020–0.030 during the collapse (steps 41–80, one spike to 0.33). 0.015 sits between the two,
-    and it equals Spinning Up's 1.5 × 0.01.
-11. **Checkpoints every 10 steps** are kept in `checkpoints/` (not in git, ~0.5 GB each; 942 GB free).
+10. **Trial B kept.** Versus trial 0, it gives higher clean reward (5.23 vs 4.43), lower KL (12.6 vs
+    14.2) and a third of the degenerate replies (2.6% vs 7.8%). The cost is 4× the time per step
+    (13 s vs 3 s). This is because 256 replies with minibatch 16 means 64 gradient steps per
+    iteration (vs 16), and the rollout batch averages over 4× as many prompts.
+11. **Trial C threshold: `max_approx_kl = 0.04` nats per token**, checked once per epoch with the k3
+    estimator. I first planned 0.015 from trial 0, where healthy steps showed ~0.010 and collapse
+    steps 0.020–0.030. But C builds on B, whose 4× more gradient steps put its healthy approx KL at
+    ~0.030–0.035 (median 0.031). At 0.015, C would stop after one epoch almost every time, which is
+    a different change (`ppo_epochs: 1`). B's highest phase was steps 21–40 (mean 0.042), exactly
+    where loops peaked, so 0.04 targets that phase.
+12. **Checkpoints every 10 steps** are kept in `checkpoints/` (not in git, ~0.5 GB each; 942 GB free).
+    For the 300-step sweep runs, a larger `save_every` would save disk: 21 PPO runs × 30 checkpoints
+    is ~300 GB.
+13. **Saving, resuming and skipping (added while you were away):**
+    - `scripts/run_queue.sh` runs jobs one at a time, and commits and pushes `results/` after each job
+      that succeeds.
+    - `src/train.py` skips a run that already has `results/<run>/eval_metrics.json`. `--force` reruns
+      it from scratch.
+    - A PPO run that stops early resumes from its newest `step_XXXX` checkpoint. That checkpoint holds
+      a `train_state.pt` with the optimizer, `kl_coef`, the log so far, and the RNG states; only the
+      newest checkpoint keeps one, because Adam's state is ~1 GB. Resume refuses if the config
+      changed.
+    - Checked on CPU: a run crashed at step 3 and resumed matches the uninterrupted run exactly.
+    - DPO takes ~2 minutes, so it gets the skip but no resume.
+    - A resumed run opens a second W&B run under the same name, and its curve starts at the resume
+      step. `train_log.json` still has the whole run.
+    - The queue never prompts for git credentials and gives up on a push after 2 minutes; the next
+      job's push retries it.

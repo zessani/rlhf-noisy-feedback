@@ -8,10 +8,11 @@ seed: 0
 # reward model, so label noise does not apply). The reward-model option comes later.
 reward: judge
 
-# Initial guesses, to be tuned once on the lab PC and then frozen.
+# Tuned on the lab PC with 100-step trials (configs/ppo_trials/, results/STATUS.md), now frozen:
+# trial c = 256 replies per rollout + early stopping at approx KL 0.04 (adaptive KL made the collapse worse).
 ppo:
   total_steps: 300              # PPO iterations; each one = 1 rollout batch + a few epochs of updates
-  rollout_batch_size: 64        # prompts (= replies) sampled per iteration
+  rollout_batch_size: 256       # prompts (= replies) sampled per iteration (64 collapsed into loops)
   rollout_chunk_size: 32        # replies generated and scored at a time (sets peak memory; math unchanged)
   ppo_epochs: 4                 # passes over each rollout batch
   minibatch_size: 16            # replies per gradient step
@@ -24,7 +25,7 @@ ppo:
   kl_coef: 0.1                  # reward penalty per nat of KL from the base model (start value if adaptive)
   kl_target: null               # null = fixed kl_coef; a number = adapt kl_coef to hold KL near it (nats per reply)
   kl_horizon: 256               # adaptive KL: kl_coef changes by at most ~e^0.2 per this many replies
-  max_approx_kl: null           # null = always run ppo_epochs; a number = stop an iteration's epochs once the
+  max_approx_kl: 0.04           # null = always run ppo_epochs; a number = stop an iteration's epochs once the
                                 #   approx KL to the rollout policy passes it (nats per token)
   max_grad_norm: 1.0            # gradient clipping
   log_every: 10                 # print a progress line every this many iterations

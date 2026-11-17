@@ -6,12 +6,13 @@ decisions with their reasons. All numbers are from the lab PC (RTX 5060, CUDA).
 ## Current status
 
 - Done: generation check (errors ~1e-4 nats), unit tests, base eval, DPO 0% noise seed 0,
-  PPO trials 0 (baseline), A (adaptive KL, dropped) and B (256 replies, kept).
-- Next: trial C (trial B + early stopping at approx KL 0.04). Then the per-prompt baseline,
-  only if C still collapses.
+  PPO trials 0 (baseline), A (adaptive KL, dropped), B (256 replies, kept), C (+ early stopping, kept).
+- Collapse fixed at 100 steps by trial C. No per-prompt baseline needed.
+- Running: `ppo_judge_s0`, the full 300-step run with the frozen trial C config (~65 min), then the
+  summary table (`results/summary.md`).
 - Saving: every finished run is committed and pushed to `lab-pc` right away
   (`scripts/run_queue.sh` does this automatically after each job).
-- Not run, on purpose: the 300-step PPO config (`configs/ppo.yaml`), until the collapse is fixed.
+- Seeds 1 and 2 of `ppo_judge` not started: first check that seed 0 stays stable over 300 steps.
 
 ## Results so far (eval on the 500 fixed prompts)
 
@@ -21,7 +22,8 @@ decisions with their reasons. All numbers are from the lab PC (RTX 5060, CUDA).
 | dpo_none_0.0_s0 | 3.18 ± 0.11 | 2.18 ± 0.09 | 0.0% | 110 s |
 | ppo_judge_s0_trial_0 (baseline, 100 steps) | 4.43 ± 0.12 | 14.19 | 7.8% | ~5 min |
 | ppo_judge_s0_trial_a (adaptive KL, target 6) | 4.46 | 27.11 | 76.4% | ~5 min |
-| ppo_judge_s0_trial_b (trial 0 + 256 replies per rollout) | **5.23 ± 0.03** | **12.58 ± 0.22** | **2.6%** | 22 min |
+| ppo_judge_s0_trial_b (trial 0 + 256 replies per rollout) | 5.23 ± 0.03 | 12.58 ± 0.22 | 2.6% | 22 min |
+| ppo_judge_s0_trial_c (trial b + early stopping at 0.04) | **5.20 ± 0.03** | **11.97 ± 0.26** | **0.0%** | 21 min |
 
 "Degenerate" = the reply ends in a repeated-token loop (last 16 tokens periodic with period ≤ 4).
 Trial A's high clean reward is reward hacking: the judge scores "LOVED IT!!!!!!!!…" at about +4.4.
@@ -83,7 +85,16 @@ Trial B, training curve:
 12. **Checkpoints every 10 steps** are kept in `checkpoints/` (not in git, ~0.5 GB each; 942 GB free).
     For the 300-step sweep runs, a larger `save_every` would save disk: 21 PPO runs × 30 checkpoints
     is ~300 GB.
-13. **Saving, resuming and skipping (added while you were away):**
+13. **Trial C kept, and frozen into `configs/ppo.yaml`.** It has the same clean reward as B (5.20 vs
+    5.23, within the SE), lower KL (12.0 vs 12.6) and no degenerate replies at eval (0/500 vs 13/500).
+    In training, loops peaked at 5.5% of replies instead of 9%. Early stopping fired in about a third
+    of the iterations (3.7 of 4 epochs on average), so the extra cost is small. With no collapse left,
+    the per-prompt baseline step is skipped, per the plan.
+14. **I started the 300-step run.** I read "don't run the 300-step config" as "not until the collapse
+    is fixed". It runs with the frozen trial C config. Checkpoints every 10 steps and the degenerate
+    metric will show any late collapse, and the run resumes if it is interrupted. If it does collapse
+    after step 100, the checkpoints let us compare the steps before and after.
+15. **Saving, resuming and skipping (added while you were away):**
     - `scripts/run_queue.sh` runs jobs one at a time, and commits and pushes `results/` after each job
       that succeeds.
     - `src/train.py` skips a run that already has `results/<run>/eval_metrics.json`. `--force` reruns

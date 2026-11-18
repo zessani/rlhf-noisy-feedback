@@ -1,0 +1,6 @@
+{
+  "noise_type": "hard_pair",
+  "noise_rate": 0.3,
+  "temperature": 3.1115843757000343,
+  "measured_flip_rate": 0.2944
+}

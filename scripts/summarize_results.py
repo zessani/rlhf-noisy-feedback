@@ -2,7 +2,7 @@
 
     python -m scripts.summarize_results
 
-Smoke-test runs (results/smoke_*) are skipped. For PPO runs the table is followed
+Smoke-test runs (results/smoke_*) and reward models (results/rm_*) are skipped. For PPO runs the table is followed
 by the training curve at a few steps, to check that reward rises while KL stays moderate.
 """
 
@@ -28,7 +28,7 @@ def eval_table(results_dir: Path) -> list[str]:
     ]
     for metrics_path in sorted(results_dir.glob("*/eval_metrics.json")):
         run_name = metrics_path.parent.name
-        if run_name.startswith("smoke"):
+        if run_name.startswith(("smoke", "rm_")):  # reward models have no policy to evaluate
             continue
         m = load_json(metrics_path)
         clean = f"{m['clean_reward_mean']:.3f} ± {m['clean_reward_se']:.3f}"

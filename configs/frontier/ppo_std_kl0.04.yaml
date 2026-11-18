@@ -1,0 +1,37 @@
+# Reward-vs-KL frontier (results/frontier.md): configs/ppo.yaml with the judge score standardized
+# (std units of base-reply scores), kl_coef 0.04, 150 steps, a checkpoint every 50 steps.
+tag: std_kl0.04
+method: ppo
+noise_type: none
+noise_rate: 0.0
+seed: 0
+
+# Where the reward comes from. judge = the gold scorer itself (the upper-bound run, no
+# reward model, so label noise does not apply). The reward-model option comes later.
+reward: judge
+
+# Tuned on the lab PC with 100-step trials (configs/ppo_trials/, results/STATUS.md), now frozen:
+# trial c = 256 replies per rollout + early stopping at approx KL 0.04 (adaptive KL made the collapse worse).
+ppo:
+  total_steps: 150              # PPO iterations; each one = 1 rollout batch + a few epochs of updates
+  rollout_batch_size: 256       # prompts (= replies) sampled per iteration (64 collapsed into loops)
+  rollout_chunk_size: 32        # replies generated and scored at a time (sets peak memory; math unchanged)
+  ppo_epochs: 4                 # passes over each rollout batch
+  minibatch_size: 16            # replies per gradient step
+  learning_rate: 1.0e-5         # policy (GPT-2 trunk + LM head)
+  value_learning_rate: 1.0e-4   # value head: starts at zero, so it needs to learn faster
+  gamma: 1.0                    # discount; 1.0 because replies are short and the reward comes at the end
+  gae_lambda: 0.95              # GAE bias/variance knob: 1 = Monte Carlo, 0 = one-step TD
+  clip_range: 0.2               # epsilon in the clipped loss: ratio stays within [0.8, 1.2]
+  vf_coef: 0.1                  # weight of the value loss in the total loss
+  kl_coef: 0.04                 # reward penalty per nat of KL from the base model (start value if adaptive)
+  kl_target: null               # null = fixed kl_coef; a number = adapt kl_coef to hold KL near it (nats per reply)
+  kl_horizon: 256               # adaptive KL: kl_coef changes by at most ~e^0.2 per this many replies
+  max_approx_kl: 0.04           # null = always run ppo_epochs; a number = stop an iteration's epochs once the
+                                #   approx KL to the rollout policy passes it (nats per token)
+  standardize_reward: true      # reward = (judge score - mean) / std of the judge on base replies to the train prompts
+  collapse_window: 10           # stop training if the mean share of looping replies over this many iterations
+  max_degenerate_frac: 0.2      #   is above this (null = never stop)
+  max_grad_norm: 1.0            # gradient clipping
+  log_every: 10                 # print a progress line every this many iterations
+  save_every: 50                # save a checkpoint (policy + value head) every this many iterations

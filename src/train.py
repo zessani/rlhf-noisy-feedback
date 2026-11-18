@@ -3,6 +3,7 @@
 Usage:
     python -m src.train --method dpo                       # full run (lab PC), configs/dpo.yaml
     python -m src.train --method dpo --seed 1              # override seed / noise from the sweep
+    python -m src.train --method dpo --noise_type random --noise_rate 0.1   # DPO on noisy labels (src/noise.py)
     python -m src.train --method dpo --smoke               # Mac smoke test: tiny data, few steps, no W&B
     python -m src.train --method ppo                       # PPO with the judge as reward, configs/ppo.yaml
     python -m src.train --method ppo --force               # rerun from scratch even if results exist
@@ -14,11 +15,11 @@ Outputs:
     checkpoints/<run_name>/            trained policy (not in git)
     results/<run_name>/run_config.json the exact configs used
     results/<run_name>/train_log.json  training curve (also on W&B)
+    results/<run_name>/noise_stats.json DPO: the measured flip rate of the training labels
     results/<run_name>/eval_metrics.json, eval_generations.jsonl
 """
 
 import argparse
-import json
 import os
 import shutil
 from pathlib import Path
@@ -29,8 +30,17 @@ from datasets import Dataset
 from transformers import AutoModelForCausalLM
 from trl import DPOConfig, DPOTrainer
 
-from src.common import configure_gpu_memory, load_config, load_policy_tokenizer, read_jsonl, set_seed
+from src.common import (
+    already_finished,
+    configure_gpu_memory,
+    load_config,
+    load_policy_tokenizer,
+    read_jsonl,
+    save_json,
+    set_seed,
+)
 from src.evaluate import evaluate, print_summary, save_eval_results
+from src.noise import apply_noise
 from src.ppo import train_ppo
 
 METHODS = ["dpo", "ppo"]  # grpo comes next
@@ -134,11 +144,8 @@ def train_dpo(run_cfg: dict, base_cfg: dict, pairs: list[dict], ckpt_dir: Path, 
 
 def save_run_files(out_dir: Path, run_cfg: dict, base_cfg: dict, log_history: list) -> None:
     """Write run_config.json and train_log.json into out_dir."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with open(out_dir / "run_config.json", "w") as f:
-        json.dump({"run": run_cfg, "base": base_cfg}, f, indent=2)
-    with open(out_dir / "train_log.json", "w") as f:
-        json.dump(log_history, f, indent=2)
+    save_json(out_dir / "run_config.json", {"run": run_cfg, "base": base_cfg})
+    save_json(out_dir / "train_log.json", log_history)
 
 
 def log_eval_to_wandb(metrics: dict) -> None:
@@ -168,21 +175,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def already_finished(results_dir: Path, run_cfg: dict) -> bool:
-    """True if this run has already been trained and evaluated (its eval_metrics.json exists).
-
-    Raises if those results came from a different run config (e.g. a trial config edited
-    after it ran), so that changed settings are never silently skipped.
-    """
-    if not (results_dir / "eval_metrics.json").exists():
-        return False
-    with open(results_dir / "run_config.json") as f:
-        saved_run_cfg = json.load(f)["run"]
-    if saved_run_cfg != run_cfg:
-        raise ValueError(f"{results_dir} has results from a different config. Rerun with --force to replace them.")
-    return True
-
-
 def main() -> None:
     """Train one run end to end: load pairs, train, save, evaluate, write results.
 
@@ -195,8 +187,8 @@ def main() -> None:
     for key in ("noise_type", "noise_rate", "seed"):
         if getattr(args, key) is not None:
             run_cfg[key] = getattr(args, key)
-    if run_cfg["noise_type"] != "none" or run_cfg["noise_rate"] != 0:
-        raise NotImplementedError("Noise is not implemented yet (src/noise.py); only 0% noise runs work.")
+    if run_cfg["method"] == "ppo" and run_cfg["noise_type"] != "none":
+        raise NotImplementedError("PPO only has the judge as reward so far, which uses no labels to noise.")
 
     run_name = make_run_name(run_cfg, args.smoke)
     data_dir = Path(base_cfg["smoke"]["data_dir"] if args.smoke else base_cfg["data"]["out_dir"])
@@ -215,6 +207,9 @@ def main() -> None:
 
     pairs = read_jsonl(data_dir / "train_pairs.jsonl")
     if run_cfg["method"] == "dpo":
+        pairs, noise_stats = apply_noise(pairs, run_cfg["noise_type"], run_cfg["noise_rate"], run_cfg["seed"])
+        print(f"noise: {noise_stats}")
+        save_json(results_dir / "noise_stats.json", noise_stats)
         log_history = train_dpo(run_cfg, base_cfg, pairs, ckpt_dir, run_name, args.smoke)
     else:
         prompts = [pair["prompt"] for pair in pairs]  # PPO only uses the prompts, not the replies

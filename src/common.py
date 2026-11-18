@@ -81,6 +81,14 @@ def read_jsonl(path: str | Path) -> list[dict]:
         return [json.loads(line) for line in f]
 
 
+def save_json(path: str | Path, obj: dict | list) -> None:
+    """Write one JSON object (indented, readable in git diffs). Creates the parent folder if needed."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2)
+
+
 def load_policy_tokenizer(name: str) -> PreTrainedTokenizerBase:
     """Load the GPT-2 tokenizer, set up for batched generation.
 
@@ -177,3 +185,18 @@ def generate_fixed_length(
             response_ids = generated[row, prompt_len:].tolist()
             samples.append((prompt_ids, response_ids))
     return samples
+
+
+def already_finished(results_dir: Path, run_cfg: dict) -> bool:
+    """True if this run has already been trained and evaluated (its eval_metrics.json exists).
+
+    Raises if those results came from a different run config (e.g. a trial config edited
+    after it ran), so that changed settings are never silently skipped.
+    """
+    if not (results_dir / "eval_metrics.json").exists():
+        return False
+    with open(results_dir / "run_config.json") as f:
+        saved_run_cfg = json.load(f)["run"]
+    if saved_run_cfg != run_cfg:
+        raise ValueError(f"{results_dir} has results from a different config. Rerun with --force to replace them.")
+    return True

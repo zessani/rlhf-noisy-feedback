@@ -12,9 +12,11 @@ from src.ppo import (
     TRAIN_STATE_FILE,
     Rollout,
     approx_kl_to_old,
+    base_reward_stats,
     compute_gae,
     compute_rewards,
     find_resume_checkpoint,
+    has_collapsed,
     load_train_state,
     make_optimizer,
     make_value_head,
@@ -25,6 +27,7 @@ from src.ppo import (
     response_positions,
     save_train_state,
     score_rollout,
+    standardize_scores,
     update_kl_coef,
     value_loss,
 )
@@ -226,7 +229,8 @@ def test_ppo_update_early_stopping(max_approx_kl, expected_epochs):
 
 def test_train_state_round_trip_and_newest_checkpoint(tmp_path):
     # Save after step 10 and step 20; resuming must pick step 20, continue at step 21, and
-    # restore the optimizer, KL coefficient, log and prompt RNG exactly. Only step 20 keeps a train state.
+    # restore the optimizer, KL coefficient, reward standardization, log and prompt RNG exactly.
+    # Only step 20 keeps a train state.
     torch.manual_seed(0)
     value_head = make_value_head(hidden_size=4)
     cfg = {"learning_rate": 1e-3, "value_learning_rate": 1e-3}
@@ -239,7 +243,7 @@ def test_train_state_round_trip_and_newest_checkpoint(tmp_path):
         step_dir = tmp_path / f"step_{step:04d}"
         step_dir.mkdir()
         torch.save(value_head.state_dict(), step_dir / "value_head.pt")
-        save_train_state(step_dir, step, optimizer, 0.25, [{"step": step}], prompt_rng, run_cfg)
+        save_train_state(step_dir, step, optimizer, 0.25, (0.4, 3.2), [{"step": step}], prompt_rng, run_cfg)
     expected_next_prompts = random.Random()
     expected_next_prompts.setstate(prompt_rng.getstate())
 
@@ -250,8 +254,8 @@ def test_train_state_round_trip_and_newest_checkpoint(tmp_path):
     new_head = make_value_head(hidden_size=4)
     new_optimizer = torch.optim.Adam(new_head.parameters(), lr=1e-3)
     new_rng = random.Random(123)
-    next_step, kl_coef, log = load_train_state(resume_dir, new_head, new_optimizer, new_rng, run_cfg)
-    assert (next_step, kl_coef, log) == (21, 0.25, [{"step": 20}])
+    next_step, kl_coef, reward_norm, log = load_train_state(resume_dir, new_head, new_optimizer, new_rng, run_cfg)
+    assert (next_step, kl_coef, reward_norm, log) == (21, 0.25, (0.4, 3.2), [{"step": 20}])
     assert torch.equal(new_head.weight, value_head.weight)
     assert new_optimizer.state_dict()["state"][0]["step"] == optimizer.state_dict()["state"][0]["step"]
     assert new_rng.random() == expected_next_prompts.random()
@@ -263,10 +267,64 @@ def test_load_train_state_refuses_changed_config(tmp_path):
     step_dir = tmp_path / "step_0010"
     step_dir.mkdir()
     torch.save(value_head.state_dict(), step_dir / "value_head.pt")
-    save_train_state(step_dir, 10, optimizer, 0.1, [], random.Random(0), {"seed": 0})
+    save_train_state(step_dir, 10, optimizer, 0.1, (0.0, 1.0), [], random.Random(0), {"seed": 0})
     with pytest.raises(ValueError):
         load_train_state(step_dir, value_head, optimizer, random.Random(0), {"seed": 1})
 
 
 def test_find_resume_checkpoint_none_when_empty(tmp_path):
     assert find_resume_checkpoint(tmp_path) is None
+
+
+def test_standardize_scores_hand_checked():
+    # mean 1, std 2: score 5 is two stds above the base mean, score 1 is at the mean.
+    scores = torch.tensor([5.0, 1.0, -3.0])
+    assert torch.allclose(standardize_scores(scores, mean=1.0, std=2.0), torch.tensor([2.0, 0.0, -2.0]))
+
+
+class FakeTokenizer:
+    """Decodes a reply of token ids to its letters: token 0 = "a", 1 = "b", ..."""
+
+    def decode(self, ids: list[int]) -> str:
+        return "".join(chr(ord("a") + i) for i in ids)
+
+
+class FakeScorer:
+    """Scores a text by its length, so the expected scores are easy to work out."""
+
+    def score(self, texts: list[str], batch_size: int) -> list[float]:
+        return [float(len(text)) for text in texts]
+
+
+def test_base_reward_stats_scores_prompt_plus_reply(monkeypatch):
+    # The two base replies are "a" and "abc"; with prompts "xy" and "x" the texts are "xya" and "xabc",
+    # so the scores are 3 and 4: mean 3.5, sample std sqrt(0.5).
+    samples = [([9], [0]), ([9], [0, 1, 2])]
+    monkeypatch.setattr("src.ppo.generate_fixed_length", lambda *args, **kwargs: samples)
+    ppo_cfg = {"rollout_chunk_size": 2}
+    base_cfg = {"eval": {"new_tokens": 3}, "sampling": {}, "judge": {"batch_size": 2}}
+    mean, std = base_reward_stats(None, FakeTokenizer(), FakeScorer(), ["xy", "x"], ppo_cfg, base_cfg)
+    assert mean == pytest.approx(3.5)
+    assert std == pytest.approx(math.sqrt(0.5))
+    # Standardized with these stats, the same scores have mean 0 and std 1.
+    standardized = standardize_scores(torch.tensor([3.0, 4.0]), mean, std)
+    assert standardized.mean().item() == pytest.approx(0.0)
+    assert standardized.std().item() == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("degenerate_fracs", "window", "expected"),
+    [
+        ([0.5, 0.5], 3, False),  # fewer entries than the window: never
+        ([0.0, 0.3, 0.3], 2, True),  # last 2: mean 0.3 > 0.2
+        ([0.5, 0.3, 0.1], 2, False),  # last 2: mean 0.2, not above 0.2 (the old 0.5 is outside the window)
+    ],
+)
+def test_has_collapsed(degenerate_fracs, window, expected):
+    history = [{"degenerate_frac": frac} for frac in degenerate_fracs]
+    assert has_collapsed(history, window=window, max_degenerate_frac=0.2) == expected
+
+
+def test_has_collapsed_off_when_limit_is_none():
+    history = [{"degenerate_frac": 1.0}] * 5
+    assert not has_collapsed(history, window=2, max_degenerate_frac=None)

@@ -22,8 +22,6 @@ import transformers
 import trl
 from transformers import (
     AutoModelForCausalLM,
-    AutoModelForSequenceClassification,
-    AutoTokenizer,
     PreTrainedModel,
     PreTrainedTokenizerBase,
 )
@@ -39,6 +37,7 @@ from src.common import (
     set_seed,
     write_jsonl,
 )
+from src.reward_model import load_reward_model, reward_model_scores
 
 Sample = tuple[list[int], list[int]]  # (prompt_ids, response_ids)
 
@@ -139,36 +138,6 @@ def compute_kl(
     logp_ref = response_logprobs(ref, samples, tok.pad_token_id, tok.eos_token_id, batch_size)
     kl = [lp - lr for lp, lr in zip(logp_policy, logp_ref, strict=True)]
     return logp_policy, logp_ref, kl
-
-
-def load_reward_model(rm_path: str, device: torch.device) -> tuple[PreTrainedModel, PreTrainedTokenizerBase]:
-    """Load a GPT-2 sequence-classification reward model (num_labels=1) and its tokenizer.
-
-    Tokenization here (right padding, no EOS appended) must match how the RM saw
-    text during training.
-    """
-    tok = AutoTokenizer.from_pretrained(rm_path)
-    tok.pad_token = tok.eos_token
-    tok.padding_side = "right"
-    rm = AutoModelForSequenceClassification.from_pretrained(rm_path, dtype=torch.float32).to(device).eval()
-    rm.config.pad_token_id = tok.pad_token_id
-    return rm, tok
-
-
-@torch.no_grad()
-def reward_model_scores(
-    rm: PreTrainedModel,
-    tok: PreTrainedTokenizerBase,
-    texts: list[str],
-    batch_size: int,
-) -> list[float]:
-    """Score texts with the reward model. Inputs: N texts (prompt + reply). Output: N scalar scores."""
-    device = next(rm.parameters()).device
-    scores = []
-    for start in range(0, len(texts), batch_size):
-        enc = tok(texts[start : start + batch_size], padding=True, return_tensors="pt").to(device)
-        scores.extend(rm(**enc).logits[:, 0].float().tolist())  # logits: (batch, 1)
-    return scores
 
 
 def is_degenerate(response_ids: list[int], window: int, max_period: int) -> bool:

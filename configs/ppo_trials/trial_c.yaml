@@ -29,6 +29,10 @@ ppo:
   kl_horizon: 256               # adaptive KL: kl_coef changes by at most ~e^0.2 per this many replies
   max_approx_kl: 0.04           # null = always run ppo_epochs; a number = stop an iteration's epochs once the
                                 #   approx KL to the rollout policy passes it (nats per token)
+  standardize_reward: false     # true = reward is (judge score - mean) / std of the judge on base replies
+                                #   to the train prompts (configs/frontier/); false = raw judge log-odds
+  collapse_window: 10           # stop training if the mean share of looping replies over this many iterations
+  max_degenerate_frac: null     #   is above this (null = never stop)
   max_grad_norm: 1.0            # gradient clipping
   log_every: 10                 # print a progress line every this many iterations
   save_every: 10                # save a checkpoint (policy + value head) every this many iterations

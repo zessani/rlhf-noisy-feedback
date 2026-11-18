@@ -7,10 +7,17 @@ Text generation as an RL problem, for a reply of R tokens:
 
 One PPO iteration:
     1. Rollout: sample one reply per prompt from the current policy.
-    2. Reward:  judge log-odds of prompt + reply, paid at the last token, minus a
-                KL penalty at every token for moving away from the base model.
+    2. Reward:  judge log-odds of prompt + reply (standardized, see below), paid at
+                the last token, minus a KL penalty at every token for moving away
+                from the base model.
     3. GAE:     turn rewards and value estimates into one advantage per token.
     4. Update:  a few epochs of minibatch steps on clipped policy loss + value loss.
+
+Standardized reward (standardize_reward): before training, the base model answers
+every training prompt once, and the scorer's scores on those replies give a mean
+and std. The reward is then (score - mean) / std, so 1 unit of reward = 1 std of
+base-reply scores whatever the scorer (judge or reward model). That way kl_coef
+means the same trade-off for both.
 
 Two optional stabilizers, both off unless set in configs/ppo.yaml:
     - adaptive KL coefficient (kl_target): after each iteration, raise or lower
@@ -31,7 +38,7 @@ import wandb
 from torch import nn
 from transformers import AutoModelForCausalLM, PreTrainedModel, PreTrainedTokenizerBase
 
-from src.common import GB, Judge, generate_fixed_length, get_device, load_policy_tokenizer
+from src.common import GB, Judge, generate_fixed_length, get_device, load_policy_tokenizer, set_seed
 from src.evaluate import degenerate_flags, eos_masked_logprobs, next_token_logprobs, right_pad
 
 ADVANTAGE_EPS = 1e-8  # avoids dividing by zero when normalizing advantages
@@ -52,7 +59,7 @@ class Rollout:
     logp_old: torch.Tensor  # (B, R) log pi_old(y_t | s_t), the policy that sampled the replies
     advantages: torch.Tensor  # (B, R) normalized GAE advantages
     returns: torch.Tensor  # (B, R) value targets
-    reward_mean: float  # mean judge score of the batch (for logging)
+    reward_mean: float  # mean raw judge score of the batch, before standardizing (for logging)
     kl_mean: float  # mean KL from the base model, in nats per reply (for logging)
     degenerate_frac: float  # share of replies stuck in a repeated-token loop (for logging)
 
@@ -98,6 +105,45 @@ def policy_logprobs_and_values(
     hidden = out.hidden_states[-1].float()  # (B, T, H): the trunk's final hidden states
     all_values = value_head(hidden).squeeze(-1)  # (B, T)
     return token_logp.gather(1, positions), all_values.gather(1, positions)
+
+
+def standardize_scores(scores: torch.Tensor, mean: float, std: float) -> torch.Tensor:
+    """Express scores in std units of the base model's scores: (score - mean) / std.
+
+    Inputs: scores (any shape), the mean and std of the scorer on base-model replies.
+    Output: standardized scores, same shape.
+    """
+    return (scores - mean) / std
+
+
+@torch.no_grad()
+def base_reward_stats(
+    ref: PreTrainedModel,
+    tok: PreTrainedTokenizerBase,
+    scorer: Judge,
+    prompts: list[str],
+    ppo_cfg: dict,
+    base_cfg: dict,
+) -> tuple[float, float]:
+    """Mean and std of the scorer's scores on one base-model reply per training prompt.
+
+    Replies use the rollout settings (eval reply length and sampling). The caller
+    seeds the RNG beforehand. The scorer is anything with .score(texts, batch_size),
+    like the judge (later also the reward model).
+    Inputs: the base model, tokenizer, scorer, N prompts, the `ppo` config section,
+    the base config. Output: (mean, std) over the N scores.
+    """
+    samples = generate_fixed_length(
+        ref,
+        tok,
+        prompts,
+        n_tokens=base_cfg["eval"]["new_tokens"],
+        batch_size=ppo_cfg["rollout_chunk_size"],
+        sampling_cfg=base_cfg["sampling"],
+    )
+    texts = [prompt + tok.decode(response_ids) for prompt, (_, response_ids) in zip(prompts, samples, strict=True)]
+    scores = torch.tensor(scorer.score(texts, base_cfg["judge"]["batch_size"]))
+    return scores.mean().item(), scores.std().item()
 
 
 def compute_rewards(
@@ -257,14 +303,16 @@ def collect_rollout(
     tok: PreTrainedTokenizerBase,
     prompts: list[str],
     kl_coef: float,
+    reward_norm: tuple[float, float],
     ppo_cfg: dict,
     base_cfg: dict,
 ) -> Rollout:
     """Sample one reply per prompt and compute its rewards, advantages and returns.
 
     No gradients here: everything in a rollout is a fixed target for the update.
-    Inputs: the models, B prompt strings, the current KL coefficient, the `ppo`
-    config section, the base config. Output: a Rollout.
+    Inputs: the models, B prompt strings, the current KL coefficient, the (mean, std)
+    used to standardize judge scores ((0, 1) = raw scores), the `ppo` config section,
+    the base config. Output: a Rollout.
     """
     device = next(policy.parameters()).device
     n_tokens = base_cfg["eval"]["new_tokens"]  # same reply length and sampling as eval
@@ -286,7 +334,8 @@ def collect_rollout(
     scores = judge.score(texts, base_cfg["judge"]["batch_size"])
     judge_scores = torch.tensor(scores, device=device)  # (B,)
 
-    rewards = compute_rewards(judge_scores, logp_old, logp_ref, kl_coef)
+    norm_mean, norm_std = reward_norm
+    rewards = compute_rewards(standardize_scores(judge_scores, norm_mean, norm_std), logp_old, logp_ref, kl_coef)
     advantages, returns = compute_gae(rewards, values, ppo_cfg["gamma"], ppo_cfg["gae_lambda"])
     return Rollout(
         input_ids=input_ids,
@@ -397,13 +446,15 @@ def save_train_state(
     step: int,
     optimizer: torch.optim.Optimizer,
     kl_coef: float,
+    reward_norm: tuple[float, float],
     log_history: list[dict],
     prompt_rng: random.Random,
     run_cfg: dict,
 ) -> None:
     """Save everything besides the weights that resuming after `step` needs, into step_dir.
 
-    That is the optimizer (Adam moments), the KL coefficient, the log so far, and the
+    That is the optimizer (Adam moments), the KL coefficient, the reward standardization
+    (mean, std), the log so far, and the
     random-number states (which prompts come next, and the sampling of replies), so a
     resumed run continues as if it had never stopped. Adam's state is ~1 GB, so only the
     newest checkpoint keeps a train state: older ones are deleted here.
@@ -412,6 +463,7 @@ def save_train_state(
         "step": step,
         "optimizer": optimizer.state_dict(),
         "kl_coef": kl_coef,
+        "reward_norm": reward_norm,
         "log_history": log_history,
         "prompt_rng": prompt_rng.getstate(),
         "torch_rng": torch.get_rng_state(),
@@ -439,13 +491,13 @@ def load_train_state(
     optimizer: torch.optim.Optimizer,
     prompt_rng: random.Random,
     run_cfg: dict,
-) -> tuple[int, float, list[dict]]:
+) -> tuple[int, float, tuple[float, float], list[dict]]:
     """Restore a run saved by save_checkpoint + save_train_state (the policy weights are loaded by the caller).
 
     Refuses to resume if the run config changed since the checkpoint was written.
     Inputs: the checkpoint folder, the freshly built value head, optimizer and prompt RNG
     (restored in place), the current run config.
-    Outputs: (the next step to run, the KL coefficient, the log so far).
+    Outputs: (the next step to run, the KL coefficient, the reward (mean, std), the log so far).
     """
     state = torch.load(step_dir / TRAIN_STATE_FILE, map_location="cpu")
     if state["run_cfg"] != run_cfg:
@@ -457,7 +509,7 @@ def load_train_state(
     torch.set_rng_state(state["torch_rng"])
     if state["cuda_rng"] is not None:
         torch.cuda.set_rng_state(state["cuda_rng"])
-    return state["step"] + 1, state["kl_coef"], state["log_history"]
+    return state["step"] + 1, state["kl_coef"], tuple(state["reward_norm"]), state["log_history"]
 
 
 def peak_gpu_memory_gb(device: torch.device) -> tuple[float, float]:
@@ -469,6 +521,18 @@ def peak_gpu_memory_gb(device: torch.device) -> tuple[float, float]:
     if device.type != "cuda":
         return 0.0, 0.0
     return torch.cuda.max_memory_allocated(device) / GB, torch.cuda.max_memory_reserved(device) / GB
+
+
+def has_collapsed(log_history: list[dict], window: int, max_degenerate_frac: float | None) -> bool:
+    """True if the replies are collapsing into loops: the mean share of degenerate
+    rollout replies over the last `window` iterations is above max_degenerate_frac.
+
+    Inputs: the log so far (one entry per iteration), the window, the limit (None = never).
+    """
+    if max_degenerate_frac is None or len(log_history) < window:
+        return False
+    recent = [entry["degenerate_frac"] for entry in log_history[-window:]]
+    return sum(recent) / window > max_degenerate_frac
 
 
 def log_step(entry: dict[str, float], total_steps: int, log_every: int) -> None:
@@ -501,6 +565,8 @@ def train_ppo(
 ) -> list[dict]:
     """Train the policy with PPO against the judge and save it to ckpt_dir.
 
+    Training stops early if the replies collapse into loops (has_collapsed); the last
+    log entry then has "stopped": "collapse".
     If resume is True and ckpt_dir has a checkpoint with a train state (from a run
     that crashed or was stopped), training continues from there.
     Inputs: configs, the training prompts, where to save, the smoke flag (few
@@ -530,14 +596,24 @@ def train_ppo(
     prompt_rng = random.Random(run_cfg["seed"])  # picks the prompts of each rollout batch
     batch_size = min(ppo_cfg["rollout_batch_size"], len(prompts))
     kl_coef = ppo_cfg["kl_coef"]  # fixed, unless kl_target turns on the adaptive controller
+    reward_norm = (0.0, 1.0)  # (mean, std) of the judge on base replies; (0, 1) = raw judge scores
     log_history = []
     first_step = 1
     if resume_dir is not None:
-        first_step, kl_coef, log_history = load_train_state(resume_dir, value_head, optimizer, prompt_rng, run_cfg)
+        first_step, kl_coef, reward_norm, log_history = load_train_state(
+            resume_dir, value_head, optimizer, prompt_rng, run_cfg
+        )
         print(f"Resuming from {resume_dir}: continuing at step {first_step}")
+    elif ppo_cfg["standardize_reward"]:
+        set_seed(base_cfg["data"]["seed"])  # the same base replies for every run, whatever its seed
+        reward_norm = base_reward_stats(ref, tok, judge, prompts, ppo_cfg, base_cfg)
+        set_seed(run_cfg["seed"])  # back to this run's own random stream
+        print(f"Judge on base replies to the training prompts: mean {reward_norm[0]:.3f}, std {reward_norm[1]:.3f}")
     for step in range(first_step, total_steps + 1):
         batch_prompts = prompt_rng.sample(prompts, batch_size)
-        rollout = collect_rollout(policy, value_head, ref, judge, tok, batch_prompts, kl_coef, ppo_cfg, base_cfg)
+        rollout = collect_rollout(
+            policy, value_head, ref, judge, tok, batch_prompts, kl_coef, reward_norm, ppo_cfg, base_cfg
+        )
         update_stats = ppo_update(policy, value_head, optimizer, rollout, ppo_cfg, tok.eos_token_id)
 
         peak_allocated_gb, peak_reserved_gb = peak_gpu_memory_gb(device)
@@ -550,16 +626,24 @@ def train_ppo(
             **update_stats,
             "peak_gpu_allocated_gb": peak_allocated_gb,
             "peak_gpu_reserved_gb": peak_reserved_gb,  # must stay under the cap printed at start
+            "reward_norm_mean": reward_norm[0],
+            "reward_norm_std": reward_norm[1],
         }
         log_history.append(entry)
+        collapsed = has_collapsed(log_history, ppo_cfg["collapse_window"], ppo_cfg["max_degenerate_frac"])
+        if collapsed:
+            entry["stopped"] = "collapse"
         log_step(entry, total_steps, ppo_cfg["log_every"])
+        if collapsed:
+            print(f"Stopping at step {step}: replies are collapsing into loops (see degenerate_frac).")
+            break
 
         if ppo_cfg["kl_target"] is not None:
             kl_coef = update_kl_coef(kl_coef, rollout.kl_mean, ppo_cfg["kl_target"], batch_size, ppo_cfg["kl_horizon"])
         if step % ppo_cfg["save_every"] == 0:
             step_dir = ckpt_dir / f"step_{step:04d}"
             save_checkpoint(policy, value_head, tok, step_dir)
-            save_train_state(step_dir, step, optimizer, kl_coef, log_history, prompt_rng, run_cfg)
+            save_train_state(step_dir, step, optimizer, kl_coef, reward_norm, log_history, prompt_rng, run_cfg)
 
     save_checkpoint(policy, value_head, tok, ckpt_dir)
     return log_history

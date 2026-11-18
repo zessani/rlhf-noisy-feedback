@@ -1,9 +1,11 @@
-"""Unit test for the GPU memory cap in src/common.py, with the CUDA calls replaced by fakes (runs on CPU)."""
+"""Unit tests for src/common.py: the GPU memory cap (CUDA calls faked, runs on CPU) and the finished-run check."""
+
+import json
 
 import pytest
 import torch
 
-from src.common import GB, configure_gpu_memory
+from src.common import GB, already_finished, configure_gpu_memory
 
 
 def fake_cuda(monkeypatch: pytest.MonkeyPatch, free_gb: float, total_gb: float) -> list[float]:
@@ -26,3 +28,13 @@ def test_configure_gpu_memory_refuses_when_too_little_is_free(monkeypatch):
     fake_cuda(monkeypatch, free_gb=0.5, total_gb=8.0)
     with pytest.raises(RuntimeError):
         configure_gpu_memory(headroom_gb=1.0)
+
+
+def test_already_finished(tmp_path):
+    run_cfg = {"method": "ppo", "seed": 0}
+    assert not already_finished(tmp_path, run_cfg)
+    (tmp_path / "run_config.json").write_text(json.dumps({"run": run_cfg, "base": {}}))
+    (tmp_path / "eval_metrics.json").write_text("{}")
+    assert already_finished(tmp_path, run_cfg)
+    with pytest.raises(ValueError):  # same run name, edited config: must not be skipped silently
+        already_finished(tmp_path, {"method": "ppo", "seed": 0, "ppo": {"total_steps": 5}})

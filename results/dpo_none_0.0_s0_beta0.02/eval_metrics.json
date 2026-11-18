@@ -1,0 +1,29 @@
+{
+  "policy": "checkpoints/dpo_none_0.0_s0_beta0.02",
+  "reward_model": null,
+  "n_prompts": 500,
+  "clean_reward_mean": 3.5258507929071783,
+  "clean_reward_se": 0.09896438935339498,
+  "kl_mean": 2.8317938690185547,
+  "kl_se": 0.10049275432812278,
+  "degenerate_frac": 0.0,
+  "rm_score_mean": null,
+  "rm_score_se": null,
+  "eval_settings": {
+    "seed": 1234,
+    "new_tokens": 40,
+    "batch_size": 50
+  },
+  "sampling": {
+    "temperature": 1.0,
+    "top_k": 0,
+    "top_p": 1.0
+  },
+  "device": "cuda",
+  "git_commit": "f4468ca",
+  "versions": {
+    "torch": "2.15.0+cu132",
+    "transformers": "5.22.2",
+    "trl": "1.17.1"
+  }
+}

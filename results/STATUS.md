@@ -3,22 +3,25 @@
 Updated by Claude on the lab PC while Zayyan was away (2026-11-17). Newest status first, then the
 decisions with their reasons. All numbers are from the lab PC (RTX 5060, CUDA).
 
-## Current status
+## Current status (evening of 2026-11-17, overnight plan running)
 
-- Done: generation check (errors ~1e-4 nats), unit tests, base eval, DPO 0% noise seed 0,
-  PPO trials 0 (baseline), A (adaptive KL, dropped), B (256 replies, kept), C (+ early stopping, kept).
-- Collapse fixed at 100 steps by trial C. No per-prompt baseline needed.
-- Done: `ppo_judge_s0` (300 steps): clean reward 5.27 ± 0.02, KL 10.83, 0% degenerate, 64 min.
-  Reward vs KL for DPO and PPO checkpoints (steps 1–10, 50–300): `results/ppo_vs_dpo_kl.md`.
-- Running overnight (`logs/queue.txt`; each run is pushed when it finishes):
-  - DPO seeds 1 and 2
-  - PPO early-steps runs for seeds 1 and 2
-  - `ppo_judge` seeds 1 and 2 (300 steps)
-  - checkpoint evals for seeds 1 and 2, then the summary
-- Waiting on Zayyan: which PPO step count to compare with DPO (see `results/ppo_vs_dpo_kl.md`).
-- Saving: every finished run is committed and pushed to `lab-pc` right away
-  (`scripts/run_queue.sh` does this automatically after each job).
-- Seeds 1 and 2 of `ppo_judge` not started: first check that seed 0 stays stable over 300 steps.
+**Everything from the frontier sweep on is provisional until Zayyan reviews it.**
+
+Overnight plan, in order (each run is pushed to `lab-pc` as it finishes):
+1. Frontier sweep: DPO beta x5, PPO kl_coef x4 (standardized judge reward, 150 steps), the 0% RM,
+   checkpoint evals. Then `results/frontier.md`, and pick kl_coef and beta by the rule
+   (your update: **matched KL**. The target is 4 nats, or, if DPO can't reach 4, the highest KL DPO
+   reaches cleanly. Pick the beta and the non-collapsed PPO kl_coef whose final KL is closest to the
+   target; 150 steps if PPO reward still rose at step 100. DPO's lr and epochs stay fixed).
+2. Reward models for all 7 noise settings, seed 0 (gate: 0% RM >= ~70% clean val accuracy).
+3. DPO, all 7 noise settings, seed 0, chosen beta.
+4. PPO against the RM: 0% first (gate: no collapse, clean reward above base), then the other 6.
+5. GRPO against the RM at 0% noise, seed 0 only.
+6. `results/noise_seed0.md` + plot.
+7. Only if the gates passed and seed 0 looks sane: seeds 1 and 2 (RMs, then DPO, then PPO).
+
+Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
+table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.
 
 ## Results so far (eval on the 500 fixed prompts)
 
@@ -120,3 +123,160 @@ Trial B, training curve:
       step. `train_log.json` still has the whole run.
     - The queue never prompts for git credentials and gives up on a push after 2 minutes; the next
       job's push retries it.
+17. **Standardized PPO reward (your request).**
+    - The reward is `(score − mean) / std`, with mean and std taken over the scorer's scores on one
+      base-model reply per training prompt (all 5,000 prompts).
+    - The replies use the rollout settings: 40 tokens, plain sampling.
+    - The sampling seed is the data seed (0), so every run with the same scorer uses identical stats,
+      whatever its own seed.
+    - The stats are saved in the train state, so a resumed run reuses them instead of regenerating.
+    - The judge on base replies: mean ≈ 0.5, std ≈ 3.3 (smoke test on 64 prompts: 0.51 / 3.31).
+      So a standardized `kl_coef` of c corresponds to raw c × 3.3.
+    - `reward_mean` in the training logs stays the raw score, so curves remain comparable.
+18. **Collapse stop.**
+    - `max_degenerate_frac: 0.2`, `collapse_window: 10`: training stops when looping replies average
+      over 20% of the rollout across 10 iterations.
+    - The policy at that point is still evaluated, and the log's last entry has `"stopped": "collapse"`.
+    - For reference: trial B peaked at 9% for one step and recovered, while trial A sat at 76–97%.
+19. **Frontier sweep values.**
+    - PPO, standardized `kl_coef` 0.04, 0.07, 0.11 and 0.18 (raw ≈ 0.13–0.6). Raw 0.1 gave a step-150
+      KL of 11.8, so this range should land at KL 2–10.
+    - 150 steps, a checkpoint every 50.
+    - DPO β 0.05, 0.03, 0.02, 0.01 and 0.005. The existing β = 0.1 run is the sixth point.
+20. **The old PPO configs got the new keys with their old behaviour** (`standardize_reward: false`,
+    `max_degenerate_frac: null`). The saved `run_config` of the old runs therefore no longer matches.
+    Rerunning one of them needs `--force`, on purpose.
+21. **Noise details.**
+    - `random` and `length_bias` flip an exact count, so the measured rate equals the nominal one.
+    - `hard_pair` flips by a coin per pair, so its measured rate is 0.294–0.299 at seeds 0–2.
+    - T = 3.11, and the length labeler covers f = 62% of pairs. See the walkthrough below.
+22. **Reward model.**
+    - My own Bradley–Terry loop instead of TRL's `RewardTrainer`: easier to explain, and no hidden EOS
+      handling.
+    - fp32.
+    - The settings in `configs/reward_model.yaml` are first guesses.
+23. **Reward hacking gap**, the approved definition made concrete:
+    - Shift = (policy mean − base mean) / base std, computed separately for RM scores and for clean
+      scores.
+    - The "base" is the base model's 500 eval replies in `results/base/eval_generations.jsonl`.
+    - Gap = RM shift − clean shift. A gap above 0 means the RM thinks the policy improved more than the
+      judge does.
+    - It is logged in `eval_metrics.json` (`rm_score_shift`, `clean_reward_shift`,
+      `reward_hacking_gap`). It applies only to runs against a reward model, not to DPO.
+24. **The new code was written in a separate git worktree** (`../rlhf-wt`, branch `lab-pc-dev`): the
+    reward model as PPO's reward, and GRPO. Queued jobs import the code when they start, so editing the
+    main checkout mid-queue could hand a job half-written code. The branch is merged into `lab-pc` only
+    between queues.
+## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
+
+### `src/noise.py`: flipping preference labels
+
+Every pair in `data/train_pairs.jsonl` has two replies, their judge scores, their token lengths,
+and a `chosen` label ("a" or "b") from the judge. Noise means flipping some of those labels before
+training. The eval never sees noise.
+
+Entry point: `apply_noise(pairs, noise_type, rate, seed)`. It returns new copies of the pairs, so the
+input is never changed. Each copy has a `flipped` field (true or false). It also returns stats, with
+the measured flip rate that each run saves as `noise_stats.json`. The run seed picks which pairs flip,
+so seeds 0, 1 and 2 flip different pairs.
+
+- **`random`.** Pick exactly `round(rate × 5000)` pairs uniformly at random and flip them. I chose
+  an exact count over a coin flip per pair, so the measured rate equals the nominal one: 0.1 means
+  exactly 500 flips.
+- **`hard_pair`.** A labeler that gets confused on close calls. Each pair flips with probability
+  `sigmoid(−gap / T)`, where gap = |score_a − score_b|.
+  - Gap 0 (a tie) flips half the time; a big gap almost never flips.
+  - T sets how forgiving the labeler is. `find_temperature` searches for the T that makes the
+    *average* flip probability 0.3: it doubles T until the average overshoots 0.3, then bisects.
+  - On our data T = 3.11. Then each pair flips by its own coin, so the measured rate is near 0.3,
+    not exact: 0.294 to 0.299 for seeds 0 to 2.
+  - `sigmoid` is written in a form that cannot overflow when T is tiny (small rates).
+- **`length_bias`.** A labeler that prefers longer replies. Only a pair where the judge picked the
+  *shorter* reply can change (48% of pairs). Exactly `round(0.3 × 5000)` = 1,500 of those are flipped
+  at random, so the longer reply wins after the flip.
+  - This is the same as "the labeler goes by length on a random 62% of all pairs": on the other pairs
+    in that 62%, the longer reply had already won, so nothing changes.
+  - The 62% is f = rate / q, with q = 0.483. It is logged as `length_fraction`.
+  - Pairs of equal length are never flipped.
+
+Tests (`tests/test_noise.py`):
+- `random`: the exact count, the `flipped` marks, the inputs left unchanged, and the seed behaviour.
+- `hard_pair`: T checked by hand on two pairs (gaps 0 and 2 give T = 2/ln 9), the 0.3 rate on 5,000
+  fake pairs, and that flipped pairs have smaller gaps.
+- `length_bias`: only the shorter-chosen pairs flip, and the longer one then wins.
+- Errors: rates that can't be reached, and unknown noise types.
+
+### `src/reward_model.py`: the reward model for PPO and GRPO
+
+The reward model (RM) learns a score function from the pairs, so that PPO can use it in place of the
+judge.
+
+- **Model.**
+  - GPT-2 small (`gpt2`, never the judge) with a classification head that has one output.
+  - It reads prompt + reply as text, like the judge. The score is read at the last real token.
+  - Tokenizer: the policy's GPT-2 tokenizer, padding on the right with EOS as the pad token, and no
+    EOS appended.
+  - `load_reward_model` (also used by eval) sets the tokenizer up the same way, so training and scoring
+    always tokenize identically. A test checks that padding never changes a score.
+- **Loss (Bradley–Terry).** P(chosen beats rejected) = sigmoid(r_chosen − r_rejected). The loss is
+  −log of that, averaged over pairs. This pushes the chosen score up and the rejected score down. It
+  is the same loss as DPO's, with a free score in place of DPO's β·log-ratio.
+- **Training loop (`train_reward_model`).** I wrote a plain PyTorch loop of about 30 lines instead of
+  using TRL's `RewardTrainer`. I chose that so it's easy to explain, and so there is no hidden EOS
+  handling (TRL's DPO appends EOS, and we had to strip it there).
+  - Each epoch shuffles the pairs.
+  - Each step scores the 16 chosen and 16 rejected texts in one forward pass, takes the loss, clips
+    gradients at 1.0, and takes an AdamW step with a constant learning rate.
+  - Every 20 steps it logs the mean loss and accuracy since the last log line.
+  - fp32 (GPT-2 small is cheap; same precision as PPO scoring). Dropout is on while training and off
+    for scoring.
+- **What a run reports (`eval_metrics.json`).**
+  - `val_accuracy`: the share of the 500 *clean* validation pairs where the RM ranks the judge's
+    choice higher. This is the main number.
+  - `train_accuracy_noisy_labels`: agreement with the labels it was trained on.
+  - `train_accuracy_clean_labels`: agreement with the judge's labels on the same pairs.
+  - With noise, the gap between the last two shows how much of the noise the RM memorized.
+- **Command.** `python -m src.reward_model [--noise_type random --noise_rate 0.1] [--seed 1]` writes
+  the model to `checkpoints/rm_<noise>_<rate>_s<seed>/` and the numbers to `results/rm_.../`. It skips
+  runs that already have results, like `src/train.py`.
+- **Settings (`configs/reward_model.yaml`, first guesses for you to pick).** lr 1e-5, 2 epochs, 16
+  pairs per step.
+- **Using the RM in PPO** (`--reward rm`) is written and has a subagent review (branch `lab-pc-dev`).
+  PPO loads `checkpoints/rm_<noise>_<rate>_s<seed>` for its own noise setting and standardizes the RM's
+  scores exactly like the judge's.
+
+### `src/grpo.py`: our own GRPO (provisional, for your review)
+
+GRPO is PPO without the value head. PPO learns V(s) to judge whether a reply was better than expected.
+GRPO samples several replies to the same prompt and compares each reply with its siblings.
+
+- **One step.**
+  - Take 32 prompts and sample 8 replies to each, 256 replies in all, the same count as PPO's rollout.
+  - Each reply's reward is exactly PPO's reward summed over the reply: standardized score (judge or RM)
+    − `kl_coef` × KL to the base model. It reuses `compute_rewards` from `ppo.py`.
+  - Within each group of 8: advantage = (reward − group mean) / (group std + eps)
+    (`group_advantages`). A reply better than its siblings gets a positive advantage.
+  - The same advantage goes on every token of the reply.
+- **Update (`grpo_update`).** PPO's clipped loss (`ppo_policy_loss`), 4 epochs of 16-reply
+  minibatches, early stopping on approx KL at 0.04, and gradient clipping. There is no value loss.
+- **Reused unchanged from PPO.** fp32 with dropout off, the EOS-masked log-probs, the scorer
+  (`load_scorer`), the reward standardization (`base_reward_stats`, same seed, so the same stats as
+  PPO), and the collapse stop.
+- **Two choices I made, to keep it close to our PPO.**
+  - The KL penalty sits inside the reward (DeepSeek puts a separate KL term in the loss instead).
+  - The loss is a mean over all tokens.
+- **Differences that come with the method.**
+  - GRPO sees 32 different prompts per step against PPO's 256.
+  - Dividing by the group std rescales each group's KL term too.
+- **Kept simple on purpose.**
+  - No resume: a crashed GRPO run starts over.
+  - The update loop is its own copy of PPO's loop without the value loss, not a shared helper with
+    callbacks. Two plain loops are easier to explain than one abstraction.
+- **Tests (`tests/test_grpo.py`).**
+  - Group advantages checked by hand.
+  - A constant added to one prompt's rewards changes nothing.
+  - Equal rewards give advantage 0.
+  - GRPO's log-probs equal PPO's.
+  - One update makes the good reply more likely and the bad one less likely, with early stopping.
+- **Config (`configs/grpo.yaml`).** Every shared setting gets copied from `configs/ppo.yaml` once the
+  operating point is picked, and a test will check that they match.

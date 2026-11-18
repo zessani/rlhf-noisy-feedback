@@ -98,7 +98,9 @@ Build order this week (goal for Nov 16: DPO results + judge-reward PPO working):
 - Eval only: `python -m src.evaluate --policy <dir or HF name> --run_name <name>`
 - KL validity check (every new machine): `python -m scripts.check_generation`
 - Git: work on the `mac` branch (not `main`) when on the Mac, and on the `lab-pc` branch when on the lab PC. Commit + push at milestones (after smoke tests pass and the subagent review is applied).
-  - Merging: only the Mac merges into `main`, always fast-forward only (`git merge --ff-only`). The lab PC pushes to `lab-pc` after rebasing on the latest `main`; the Mac fast-forwards `main` to it, pushes, then fast-forwards `mac` to `main`.
+  - Merging into `main`: always fast-forward only (`git merge --ff-only`), never a merge commit or a force-push.
+    - The lab PC pushes to `lab-pc` after rebasing on the latest `main`. After each finished batch of runs it may also fast-forward `main` to `lab-pc` and push `main`, but only if that is a fast-forward (`git merge-base --is-ancestor origin/main lab-pc`). If not, leave `main` for the Mac.
+    - The Mac fast-forwards `main` to `lab-pc` (or `mac`), pushes, then fast-forwards `mac` to `main`.
 
 ## Code layout
 ```

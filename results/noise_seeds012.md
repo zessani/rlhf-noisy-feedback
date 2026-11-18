@@ -1,6 +1,6 @@
 # Label noise over seeds 0, 1 and 2: DPO vs PPO (vs the reward model)
 
-**Provisional until Zayyan reviews it.** These are the same settings as `results/noise_seed0.md`:
+These are the same settings as `results/noise_seed0.md`:
 - **DPO:** β 0.005.
 - **PPO:** kl_coef 0.3, 100 steps, with the RM score standardized.
 
@@ -73,11 +73,49 @@ Base model: 0.38 ± 0.14 (standard error over prompts).
    - `length_bias` can't be exploited at a fixed reply length.
    - The reward hacking gap is positive everywhere (0.30–0.56). It is largest for `length_bias` (0.56).
 
-## Suggested next checks (not run)
+## Why β is 0.005 (and kl_coef 0.3)
 
-- **More seeds at 30% and 40% random for PPO.** With one bad seed in three, the PPO mean there is fragile.
-- **PPO without reward standardization, at one or two noise levels.** This would test how much of PPO's
-  robustness comes from rescaling the RM.
-- **DPO at a smaller β for the noisy settings, or a noise-robust DPO variant** (e.g. label smoothing,
-  cDPO). These would show whether DPO's drop is "moves less" that a different β would undo. This would
-  break the "freeze settings at 0%" rule, so it is your call.
+The rule is matched KL at 0% noise (decision 25, accepted by Zayyan on 2026-11-18):
+- With DPO's lr (5e-6) and epochs (2) fixed, a lower β lets DPO move further, but only up to a point.
+  KL rises from 2.18 at β 0.1 to 3.00 at β 0.01 and 3.08 at β 0.005, and then levels off
+  (`results/frontier.md`).
+- DPO can't reach the original 4-nat target. So the target became the highest KL DPO reaches cleanly:
+  3.08, at β 0.005.
+- PPO's kl_coef 0.3 (standardized reward, 100 steps) lands closest to it: 3.30 with the judge as reward,
+  3.73 against the 0% RM.
+
+## Limitations
+
+- **`length_bias` cannot be exploited at a fixed 40-token reply length, by either method.**
+  - Every PPO rollout and every eval reply is exactly 40 tokens, so neither policy can win by writing
+    longer replies.
+  - For PPO, the length-biased RM's preference for long replies is constant across rollouts. Only its
+    weaker sentiment signal matters (63% agreement with the clean labels on its own training pairs).
+  - DPO trains on the pairs themselves, whose replies have 20–60 tokens. The flipped pairs still teach
+    it to prefer the longer, lower-sentiment reply, but it can't show that preference as length at
+    eval. For DPO, `length_bias` acts as a structured label flip, not as an exploitable bias.
+  - Character length doesn't move either. Seed-0 mean reply length: base 176, PPO 0% 182, PPO
+    `length_bias` 184, DPO `length_bias` 179.
+  - Testing a real length bias would need variable-length generation (EOS allowed, a length cap). That
+    changes the eval protocol.
+- **Rescaling.** PPO divides the RM score by its std on base replies, which undoes the RM's shrinking
+  scale under noise. DPO has nothing like that. A diagnostic without standardization is queued.
+- **KL is matched only at 0% noise.**
+  - Under noise, DPO's KL falls (0.31 at 40% random) while PPO's stays near 4. DPO's drop mixes
+    "learned less" with "learned the wrong thing".
+  - A diagnostic that raises DPO's learning rate until its KL is back near 3.1 is queued.
+- **GRPO** has a single run, at 0% noise and seed 0, at 2.4× PPO's KL. A kl_coef sweep is queued.
+- **Seeds.** There are three seeds; PPO's spread at 30–40% random is large (one bad seed). Seeds 3 and 4
+  at 30% and 40% are queued.
+- **Scope.** There is one task (IMDb sentiment) and one policy size (GPT-2 small, 124M). The judge is
+  both the labeler and the clean metric, so "clean reward" measures agreement with that one classifier.
+
+## Queued checks (2026-11-18, results will be added here)
+
+- **Seeds 3 and 4 at 30% and 40% random:** RMs, PPO and DPO, because PPO's mean there rests on one bad
+  seed in three.
+- **PPO without reward standardization at 0%, 20% and 40% random, seed 0.** The raw-score kl_coef is
+  calibrated at 0% to match the standardized run's KL (3.73), then kept fixed.
+- **DPO matched-KL diagnostic at 30% and 40% random, 3 seeds.** It raises the learning rate until the
+  KL is back near 3.1. It is a diagnostic only: the main protocol keeps the settings frozen at 0%.
+- **GRPO kl_coef sweep at 0% noise, seed 0**, to find the setting whose final KL is near 3.3.

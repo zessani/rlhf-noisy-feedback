@@ -3,7 +3,7 @@
     "method": "dpo",
     "noise_type": "none",
     "noise_rate": 0.0,
-    "seed": 1,
+    "seed": 2,
     "dpo": {
       "beta": 0.1,
       "learning_rate": 5e-06,
@@ -14,7 +14,8 @@
       "lr_scheduler_type": "cosine",
       "max_length": 128,
       "logging_steps": 5
-    }
+    },
+    "tag": "beta0.1"
   },
   "base": {
     "policy_model": "lvwerra/gpt2-imdb",

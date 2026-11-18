@@ -4,9 +4,10 @@ noise_type: none
 noise_rate: 0.0
 seed: 0
 
-# Initial guesses, to be tuned once at 0% noise on the lab PC and then frozen for all noise settings.
+# lr / epochs / batch: initial guesses, kept fixed. beta (PROVISIONAL, results/frontier.md): 0.005, the
+# setting with DPO's highest KL (3.1), matched by PPO's kl_coef 0.3. Same for every noise setting.
 dpo:
-  beta: 0.1                     # KL strength: higher = stay closer to the reference model
+  beta: 0.005                   # KL strength: higher = stay closer to the reference model
   learning_rate: 5.0e-6
   num_train_epochs: 2
   per_device_train_batch_size: 16

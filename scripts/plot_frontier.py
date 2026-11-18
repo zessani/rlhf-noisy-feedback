@@ -19,7 +19,6 @@ RESULTS = Path("results")
 PPO_COLOR = "#2a78d6"  # categorical slot 1 (blue)
 DPO_COLOR = "#eb6834"  # categorical slot 2 (orange)
 TEXT_COLOR = "#52514e"
-TARGET_KL = (3.0, 5.0)  # the KL range where we want both methods' operating points
 CHECKPOINT_STEPS = (50, 100)  # PPO checkpoints evaluated with scripts/eval_checkpoints.sh
 
 
@@ -65,10 +64,9 @@ def ppo_points() -> list[dict]:
 
 
 def dpo_points() -> list[dict]:
-    """One row per beta of the DPO frontier runs, plus the original beta 0.1 run (dpo_none_0.0_s0)."""
+    """One row per beta of the DPO frontier runs (the beta 0.1 run is the original dpo_none_0.0_s0, renamed)."""
     rows = []
-    run_dirs = [RESULTS / "dpo_none_0.0_s0"] + sorted(RESULTS.glob("dpo_none_0.0_s0_beta*"))
-    for run_dir in run_dirs:
+    for run_dir in sorted(RESULTS.glob("dpo_none_0.0_s0_beta*")):
         metrics = load_metrics(run_dir)
         if metrics is not None:
             rows.append({"setting": load_run_config(run_dir)["dpo"]["beta"], **metrics})
@@ -91,8 +89,11 @@ def print_table(ppo_rows: list[dict], dpo_rows: list[dict]) -> None:
         )
 
 
-def plot_method(ax: plt.Axes, rows: list[dict], color: str, label: str, setting_name: str) -> None:
-    """Draw one method's frontier: points with SE bars, joined in order of KL, each labeled with its setting."""
+def plot_method(ax: plt.Axes, rows: list[dict], color: str, label: str, setting_name: str, ends_only: bool) -> None:
+    """Draw one method's frontier: points with SE bars, joined in order of KL, labeled with their setting.
+
+    ends_only labels just the first and last point (for a method whose points sit close together).
+    """
     rows = sorted(rows, key=lambda row: row["kl_mean"])
     kl = [row["kl_mean"] for row in rows]
     reward = [row["clean_reward_mean"] for row in rows]
@@ -108,7 +109,8 @@ def plot_method(ax: plt.Axes, rows: list[dict], color: str, label: str, setting_
         capsize=0,
         label=label,
     )
-    for row in rows:
+    labeled = [rows[0], rows[-1]] if ends_only else rows
+    for row in labeled:
         ax.annotate(
             f"{setting_name} {row['setting']}",
             (row["kl_mean"], row["clean_reward_mean"]),
@@ -128,9 +130,11 @@ def main() -> None:
     base = load_metrics(RESULTS / "base")
     final_ppo = [row for row in ppo_rows if row["final"]]
     fig, ax = plt.subplots(figsize=(7, 4.5))
-    ax.axvspan(*TARGET_KL, color="#f0efec", zorder=0, label="target KL (3 to 5)")
-    plot_method(ax, final_ppo, PPO_COLOR, "PPO, judge reward (end of training)", "kl_coef")
-    plot_method(ax, dpo_rows, DPO_COLOR, "DPO, clean labels", "β")
+    # Matched-KL target: DPO cannot go past its highest KL (lr and epochs fixed), so PPO is matched to it.
+    target_kl = max(row["kl_mean"] for row in dpo_rows)
+    ax.axvline(target_kl, color=TEXT_COLOR, linestyle="--", linewidth=1, label=f"matched-KL target ({target_kl:.2f})")
+    plot_method(ax, final_ppo, PPO_COLOR, "PPO, judge reward (end of training)", "kl_coef", ends_only=False)
+    plot_method(ax, dpo_rows, DPO_COLOR, "DPO, clean labels", "β", ends_only=True)
     ax.scatter([0], [base["clean_reward_mean"]], color=TEXT_COLOR, marker="s", s=36, label="base model", zorder=3)
     ax.set_xlabel("KL from base model (nats per reply)")
     ax.set_ylabel("clean reward (judge log-odds)")

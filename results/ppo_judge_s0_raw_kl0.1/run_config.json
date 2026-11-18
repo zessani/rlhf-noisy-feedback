@@ -3,7 +3,7 @@
     "method": "ppo",
     "noise_type": "none",
     "noise_rate": 0.0,
-    "seed": 2,
+    "seed": 0,
     "reward": "judge",
     "ppo": {
       "total_steps": 300,
@@ -24,7 +24,8 @@
       "max_grad_norm": 1.0,
       "log_every": 10,
       "save_every": 10
-    }
+    },
+    "tag": "raw_kl0.1"
   },
   "base": {
     "policy_model": "lvwerra/gpt2-imdb",

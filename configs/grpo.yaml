@@ -10,7 +10,7 @@ seed: 0
 reward: rm
 
 grpo:
-  total_steps: 150              # GRPO iterations; same as PPO
+  total_steps: 100              # GRPO iterations; same as PPO
   prompts_per_step: 32          # P prompts per iteration ...
   group_size: 8                 # ... times G replies each = 256 replies, as many as PPO's rollout
   rollout_chunk_size: 32        # replies generated and scored at a time (sets peak memory; math unchanged)
@@ -18,7 +18,7 @@ grpo:
   minibatch_size: 16            # replies per gradient step (as PPO)
   learning_rate: 1.0e-5         # policy (as PPO)
   clip_range: 0.2               # epsilon in the clipped loss (as PPO)
-  kl_coef: 0.07                 # reward penalty per nat of KL from the base model (as PPO)
+  kl_coef: 0.3                  # reward penalty per nat of KL from the base model (as PPO)
   standardize_reward: true      # reward = (score - mean) / std of the scorer on base replies (as PPO)
   max_approx_kl: 0.04           # early stopping of the update epochs (as PPO)
   max_grad_norm: 1.0            # gradient clipping

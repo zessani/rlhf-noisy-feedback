@@ -14,7 +14,8 @@
       "lr_scheduler_type": "cosine",
       "max_length": 128,
       "logging_steps": 5
-    }
+    },
+    "tag": "beta0.1"
   },
   "base": {
     "policy_model": "lvwerra/gpt2-imdb",

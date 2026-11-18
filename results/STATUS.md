@@ -167,6 +167,28 @@ Trial B, training curve:
     reward model as PPO's reward, and GRPO. Queued jobs import the code when they start, so editing the
     main checkout mid-queue could hand a job half-written code. The branch is merged into `lab-pc` only
     between queues.
+25. **Operating point (PROVISIONAL), from `results/frontier.md` with your matched-KL rule.**
+    - DPO cannot reach 4 nats with lr and epochs fixed. β 0.1 → 0.005 only moves its KL from 2.18 to
+      3.08, so the **target is 3.08** (β 0.005, 0% degenerate).
+    - PPO: the kl_coef 0.18 run landed at 4.83, so I added a **kl_coef 0.3** run, which landed at
+      **3.25**. Its reward had flattened by step 100 (training reward +0.02 from steps 91–110 to
+      131–150), so the rule gives **100 steps**. At step 100: KL 3.30, clean reward 3.28.
+    - **Final KLs: DPO 3.08 ± 0.11, PPO 3.30 ± 0.12.**
+    - Configs now: `configs/ppo.yaml` (standardized, kl_coef 0.3, 100 steps, collapse stop at 0.2,
+      a checkpoint every 50), `configs/dpo.yaml` (β 0.005), `configs/grpo.yaml` (the same shared
+      settings; `tests/test_configs.py` checks that they match).
+    - At matched KL, DPO is ahead: 3.58 vs 3.28 clean reward, about 2 SE, one seed.
+26. **Old runs renamed** so the main names are free for the chosen settings (results and checkpoints;
+    the tag was added to each `run_config.json`):
+    - `dpo_none_0.0_s{0,1,2}` → `dpo_none_0.0_s{n}_beta0.1`.
+    - `ppo_judge_s{0,1,2}` (raw reward, kl 0.1, 300 steps) and their step evals → `ppo_judge_s{n}_raw_kl0.1[_step_X]`.
+    - `results/ppo_vs_dpo_kl.md` still uses the old names.
+27. **0% reward model: 82.0% clean validation accuracy** (training pairs: 86.4%), above the 70% gate,
+    so its settings stay frozen (lr 1e-5, 2 epochs). It trained in 2.7 minutes.
+28. **Reward models on the 5,000 pairs score base replies higher than the judge does.** The smoke RM
+    had mean 4.85 and std 2.36, against the judge's 0.37 and 3.25. Standardization takes this out:
+    each scorer gets its own mean and std.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

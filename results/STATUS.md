@@ -296,6 +296,30 @@ Trial B, training curve:
     - Suggested follow-ups, none run: more PPO seeds at 30–40%; PPO without reward standardization; DPO
       with a different β or a noise-robust loss under noise.
 
+36. **A smaller β alone cannot bring DPO's KL back under noise** (diagnostic, 30% random, seed 0, lr and
+    epochs fixed).
+
+    | β | 0.005 (main) | 0.002 | 0.001 | 0.0005 | 0.0001 |
+    |---|---|---|---|---|---|
+    | KL | 0.74 | 0.75 | 0.74 | 0.74 | 0.68 |
+    | clean | 1.88 | 1.93 | 1.91 | 1.85 | 1.76 |
+
+    KL is flat at about 0.7 against 3.1 at 0% noise. As at 0%, β only decides when the loss saturates,
+    and with lr 5e-6 and 2 epochs DPO never gets there. So the matched-KL diagnostic raises the learning
+    rate (approved by Zayyan).
+37. **PPO with the raw RM score (no standardization) collapsed at 0% noise with kl_coef 0.76**, the
+    same trade-off as the standardized run (0.3 × RM std 2.53). Seed 0, stopped by the collapse rule at
+    step 23.
+
+    Eval: clean reward −0.41 (base 0.38), KL 32.6, 54% looping replies.
+
+    Cause: the raw scores (mean 3.0, std 2.5) make the value loss about 10× larger from step 1 (1.39 vs
+    0.12). The value head shares the GPT-2 trunk, so that loss moves the policy too. KL rose twice as
+    fast (3.7 by step 9 vs 2.0), then the value loss jumped to 6–10 at step 15 and replies fell into loops.
+    - Standardization is therefore also what keeps PPO stable, not only what keeps kl_coef comparable.
+    - Next: raw kl_coef 1.5 and 3.0 at 0%, to find a stable setting with KL near 3.73. Then 20% and 40%
+      at that fixed kl_coef.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

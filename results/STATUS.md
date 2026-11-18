@@ -26,7 +26,10 @@ Progress:
 - 0% RM gate passed: 82.0% clean val accuracy.
 - Done: RMs for all 7 noise settings, DPO for all 7, PPO vs the 0% RM (gate passed, decision 31).
 - Done: GRPO vs the 0% RM (decision 32).
-- Running (21:18, about 2.2 h): PPO vs the RM for the other 6 noise settings. Then `results/noise_seed0.md`.
+- Done: PPO vs the RM for the other 6 noise settings; `results/noise_seed0.md` + plot (decision 33).
+- Seed-0 sanity check passed (decision 34), so **seeds 1 and 2 started at 23:30** (tmux window
+  `seeds12`): 14 RMs (~3 min each), then 14 DPO (~2 min), then 14 PPO-vs-RM (~22 min). About 6.3 h,
+  done around 05:50. Each run is pushed as it finishes. I stop when you come back.
 
 Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
 table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.
@@ -229,6 +232,26 @@ Trial B, training curve:
       and GAE instead.
     - So the comparison is **not at matched KL**. The fair fix would be a GRPO kl_coef sweep, like
       PPO's frontier. I did not run it: the plan was one GRPO run, and you'll decide.
+
+33. **PPO vs the RM holds up much better than DPO under every noise type (seed 0).** Full table and
+    caveats in `results/noise_seed0.md`. Drop in clean reward vs 0%:
+    - random 0.3: PPO −0.04, DPO 1.70.
+    - random 0.4: PPO 0.97, DPO 2.45.
+    - `hard_pair`: PPO 0.39, DPO 0.98.
+    - `length_bias`: PPO 0.23, DPO 2.08.
+
+    No collapses; 0% loops. Surprising, and important for the report:
+    - The RM's std on base replies falls from 2.53 (0%) to 0.40 (40% random). PPO's standardization divides
+      it out, so PPO pushes just as hard against a noisy RM. That is a big part of its robustness.
+    - DPO has no such rescaling. Its KL falls to 0.22: it mostly just moves less.
+    - `length_bias` can't be exploited by PPO, because replies are a fixed 40 tokens. Its character length
+      is unchanged too (184 vs 182 at 0%).
+    - PPO at 20% and 30% scores slightly above 0% (3.62 and 3.52 vs 3.47). That is within one SE of the
+      difference; seeds 1–2 will show whether it is real.
+34. **Seeds 1 and 2 started (your condition met).** Both gates passed. At 0% noise both methods are far above
+    base (DPO 3.58, PPO 3.47 vs 0.38). No run collapsed or stopped early. The only degenerate replies are
+    0.2% (1 reply) for DPO at 40% random. Order: RMs, then DPO, then PPO, each over all 7 settings, seed 1
+    before seed 2. Same frozen settings as seed 0 (kl_coef 0.3, 100 steps, β 0.005). No GRPO.
 
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 

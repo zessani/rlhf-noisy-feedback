@@ -1,0 +1,21 @@
+# DIAGNOSTIC (not the main protocol, whose settings stay frozen at 0% noise): DPO at 30% random noise
+# with a smaller beta, to see whether DPO can reach its 0%-noise KL (~3.2) when beta alone changes.
+# Same as configs/dpo.yaml except beta and the tag. lr and epochs unchanged.
+tag: diag_beta0.001
+method: dpo
+noise_type: random
+noise_rate: 0.3
+seed: 0
+
+# lr / epochs / batch: initial guesses, kept fixed. beta (PROVISIONAL, results/frontier.md): 0.005, the
+# setting with DPO's highest KL (3.1), matched by PPO's kl_coef 0.3. Same for every noise setting.
+dpo:
+  beta: 0.001                   # KL strength: higher = stay closer to the reference model
+  learning_rate: 5.0e-6
+  num_train_epochs: 2
+  per_device_train_batch_size: 16
+  gradient_accumulation_steps: 4   # effective batch = 64 pairs
+  warmup_steps: 0.1             # a float in [0, 1) means a fraction of total steps (transformers 5)
+  lr_scheduler_type: cosine
+  max_length: 128               # prompt (<= ~20 tokens) + reply (<= 60 tokens) always fits
+  logging_steps: 5

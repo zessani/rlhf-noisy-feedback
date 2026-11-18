@@ -5,22 +5,24 @@ bad ones, it samples a group of G replies per prompt and compares each reply wit
 its own group:
 
     1. Rollout:   P prompts, G replies each (P * G = 256 replies, as many as PPO).
-    2. Reward:    the same as PPO's, summed over the reply:
-                      R = standardized score - kl_coef * KL(reply)
-                  (judge or reward model score, KL to the base model, exactly as in PPO).
+    2. Reward:    R = standardized score (judge or reward model, standardized as in PPO).
+                  No KL term here: the KL is a separate loss term (step 4).
     3. Advantage: A = (R - mean of the group's R) / (std of the group's R + eps),
                   the same number for every token of the reply.
-    4. Update:    the same clipped policy loss and early stopping as PPO, no value loss.
+    4. Update:    loss = PPO's clipped policy loss + kl_loss_coef * mean_t k3_t,
+                  where k3 estimates the KL from the base model per token
+                  (DeepSeekMath eq. 3-4). Same early stopping as PPO, no value loss.
 
-Differences from the DeepSeek paper, to keep the comparison with our PPO fair: the KL
-penalty sits in the reward (like our PPO) instead of a separate loss term, and the loss
-is a mean over all tokens (like our PPO).
+Why the KL is a loss term and not in the reward (results/STATUS.md, decisions 39 and 42):
+an earlier version put PPO's per-token KL penalty in R. Dividing by the group std then
+rescaled the KL term too, and with a large coefficient the advantage chased the noisy
+sampled log-ratio instead of the score. Clean reward fell and KL was not held down.
 
 Differences from our PPO that come with the method (worth saying in the write-up):
     - Each step sees 32 different prompts (8 replies each); PPO sees 256 (1 reply each).
-    - Dividing by the group std rescales each group's whole reward, KL term included, so
-      in a group whose scores barely differ the KL differences weigh more. PPO instead
-      normalizes advantages over the whole batch.
+    - The KL to the base model is a loss term with its own coefficient (kl_loss_coef),
+      not a penalty in the reward, so its value is not comparable to PPO's kl_coef.
+    - The policy loss is a mean over all tokens, like our PPO (the paper averages per reply first).
 """
 
 import random
@@ -39,7 +41,6 @@ from src.ppo import (
     Scorer,
     approx_kl_to_old,
     base_reward_stats,
-    compute_rewards,
     has_collapsed,
     load_scorer,
     peak_gpu_memory_gb,
@@ -61,6 +62,7 @@ class GroupRollout:
     attention_mask: torch.Tensor  # (B, T)
     positions: torch.Tensor  # (B, R) where each reply token is predicted
     logp_old: torch.Tensor  # (B, R) log pi_old(y_t | s_t), the policy that sampled the replies
+    logp_ref: torch.Tensor  # (B, R) log pi_ref(y_t | s_t), the frozen base model (for the KL loss)
     advantages: torch.Tensor  # (B, R) group-normalized advantage of each reply, repeated over its tokens
     reward_mean: float  # mean raw scorer score, before standardizing (for logging)
     clean_reward_mean: float  # mean judge score (for logging)
@@ -80,6 +82,21 @@ def group_advantages(rewards: torch.Tensor) -> torch.Tensor:
     mean = rewards.mean(dim=1, keepdim=True)  # (P, 1)
     std = rewards.std(dim=1, keepdim=True)  # (P, 1)
     return (rewards - mean) / (std + ADVANTAGE_EPS)
+
+
+def k3_kl(logp_new: torch.Tensor, logp_ref: torch.Tensor) -> torch.Tensor:
+    """Per-token estimate of KL(pi_new || pi_ref) on tokens sampled from pi_new (DeepSeekMath eq. 4).
+
+        k3_t = pi_ref / pi_new - log(pi_ref / pi_new) - 1,   with log(pi_ref / pi_new) = logp_ref - logp_new
+
+    It is never negative (x - log x - 1 >= 0), 0 when the two models agree, and its mean
+    over the policy's own samples is the KL. Inputs: logp_new, logp_ref (any matching shape).
+    Output: k3 per token, same shape.
+    """
+    log_ratio = logp_ref - logp_new
+    # exp() is unbounded if pi_new drops a sampled token far below pi_ref; as in DeepSeekMath there is
+    # no clamp, because the 0.2 ratio clip and the max_approx_kl early stop keep pi_new near pi_old.
+    return torch.exp(log_ratio) - log_ratio - 1
 
 
 def policy_logprobs(
@@ -126,7 +143,6 @@ def collect_group_rollout(
     judge: Judge,
     tok: PreTrainedTokenizerBase,
     prompts: list[str],
-    kl_coef: float,
     reward_norm: tuple[float, float],
     grpo_cfg: dict,
     base_cfg: dict,
@@ -134,8 +150,8 @@ def collect_group_rollout(
     """Sample G replies for each of P prompts and compute their group-normalized advantages.
 
     Inputs: the models, the scorer (judge or RM) and the judge (for logging), P prompts,
-    the KL coefficient, the (mean, std) that standardizes the scorer, the `grpo` config
-    section, the base config. Output: a GroupRollout with B = P * G replies.
+    the (mean, std) that standardizes the scorer, the `grpo` config section, the base config.
+    Output: a GroupRollout with B = P * G replies.
     """
     device = next(policy.parameters()).device
     group_size = grpo_cfg["group_size"]
@@ -160,16 +176,16 @@ def collect_group_rollout(
     else:
         clean_scores = torch.tensor(judge.score(texts, base_cfg["judge"]["batch_size"]), device=device)
 
-    # PPO's per-token rewards summed over the reply: R = standardized score - kl_coef * KL.
+    # R = standardized score, one per reply (the KL is a separate loss term in grpo_update).
     norm_mean, norm_std = reward_norm
-    token_rewards = compute_rewards(standardize_scores(scores, norm_mean, norm_std), logp_old, logp_ref, kl_coef)
-    rewards = token_rewards.sum(dim=1).view(len(prompts), group_size)  # (P, G)
+    rewards = standardize_scores(scores, norm_mean, norm_std).view(len(prompts), group_size)  # (P, G)
     advantages = group_advantages(rewards).view(-1, 1).expand(-1, n_tokens)  # (B, R): same value on every token
     return GroupRollout(
         input_ids=input_ids,
         attention_mask=attention_mask,
         positions=positions,
         logp_old=logp_old,
+        logp_ref=logp_ref,
         advantages=advantages,
         reward_mean=scores.mean().item(),
         clean_reward_mean=clean_scores.mean().item(),
@@ -185,19 +201,21 @@ def grpo_update(
     grpo_cfg: dict,
     eos_id: int,
 ) -> dict[str, float]:
-    """Several epochs of minibatch steps on PPO's clipped policy loss (no value loss).
+    """Several epochs of minibatch steps on PPO's clipped policy loss plus the KL loss (no value loss).
+
+        loss = -L_clip + kl_loss_coef * mean_t k3_t      (DeepSeekMath eq. 3)
 
     Early stopping as in ppo_update: after each epoch, if the mean approx KL to pi_old
     over that epoch exceeds max_approx_kl, the remaining epochs are skipped.
     Inputs: the policy, optimizer, a GroupRollout, the `grpo` config section.
-    Output: mean policy_loss, clip_fraction and approx_kl over all gradient steps, and
-    the number of epochs run.
+    Output: mean policy_loss, kl_loss (mean k3 per token), clip_fraction and approx_kl over
+    all gradient steps, and the number of epochs run.
     """
     batch_size = rollout.input_ids.shape[0]
     minibatch_size = grpo_cfg["minibatch_size"]
     max_approx_kl = grpo_cfg["max_approx_kl"]
     device = rollout.input_ids.device
-    totals = {"policy_loss": 0.0, "clip_fraction": 0.0, "approx_kl": 0.0}
+    totals = {"policy_loss": 0.0, "kl_loss": 0.0, "clip_fraction": 0.0, "approx_kl": 0.0}
     n_updates = 0
     epochs_run = 0
     for _ in range(grpo_cfg["ppo_epochs"]):
@@ -209,9 +227,11 @@ def grpo_update(
             logp_new = policy_logprobs(
                 policy, rollout.input_ids[rows], rollout.attention_mask[rows], rollout.positions[rows], eos_id
             )
-            loss, clip_fraction = ppo_policy_loss(
+            policy_loss, clip_fraction = ppo_policy_loss(
                 logp_new, rollout.logp_old[rows], rollout.advantages[rows], grpo_cfg["clip_range"]
             )
+            kl_loss = k3_kl(logp_new, rollout.logp_ref[rows]).mean()  # KL from the base model, per token
+            loss = policy_loss + grpo_cfg["kl_loss_coef"] * kl_loss
 
             optimizer.zero_grad()
             loss.backward()
@@ -219,7 +239,8 @@ def grpo_update(
             optimizer.step()
 
             approx_kl = approx_kl_to_old(logp_new.detach(), rollout.logp_old[rows]).item()
-            totals["policy_loss"] += loss.item()
+            totals["policy_loss"] += policy_loss.item()
+            totals["kl_loss"] += kl_loss.item()
             totals["clip_fraction"] += clip_fraction.item()
             totals["approx_kl"] += approx_kl
             n_updates += 1
@@ -281,9 +302,7 @@ def train_grpo(
     log_history = []
     for step in range(1, total_steps + 1):
         batch_prompts = prompt_rng.sample(prompts, n_prompts)
-        rollout = collect_group_rollout(
-            policy, ref, scorer, judge, tok, batch_prompts, grpo_cfg["kl_coef"], reward_norm, grpo_cfg, base_cfg
-        )
+        rollout = collect_group_rollout(policy, ref, scorer, judge, tok, batch_prompts, reward_norm, grpo_cfg, base_cfg)
         update_stats = grpo_update(policy, optimizer, rollout, grpo_cfg, tok.eos_token_id)
 
         peak_allocated_gb, peak_reserved_gb = peak_gpu_memory_gb(device)
@@ -323,7 +342,8 @@ def log_grpo_step(entry: dict[str, float], total_steps: int, log_every: int) -> 
         print(
             f"step {step:4d}  reward {entry['reward_mean']:6.3f}  clean {entry['clean_reward_mean']:6.3f}  "
             f"kl {entry['kl_mean']:6.2f}  degenerate {entry['degenerate_frac']:.3f}  "
-            f"policy_loss {entry['policy_loss']:7.4f}  clip_frac {entry['clip_fraction']:.3f}  "
+            f"policy_loss {entry['policy_loss']:7.4f}  kl_loss {entry['kl_loss']:.4f}  "
+            f"clip_frac {entry['clip_fraction']:.3f}  "
             f"approx_kl {entry['approx_kl']:.4f}  epochs {entry['epochs_run']}  "
             f"peak_mem {entry['peak_gpu_allocated_gb']:.2f} / {entry['peak_gpu_reserved_gb']:.2f} GB"
         )

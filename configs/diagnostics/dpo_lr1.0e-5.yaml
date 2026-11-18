@@ -1,7 +1,8 @@
-# DIAGNOSTIC (not the main protocol, whose settings stay frozen at 0% noise): DPO under random noise
-# with a higher learning rate, to bring its KL back near its 0%-noise value (~3.1) and see what clean
-# reward it reaches then. Same as configs/dpo.yaml (beta 0.005, 2 epochs) except the learning rate.
-# Run with --noise_rate 0.3 or 0.4 and --seed.
+# MATCHED-KL PROTOCOL for DPO (the second protocol; the main one keeps the settings frozen at 0%):
+# configs/dpo.yaml (beta 0.005, 2 epochs) with a higher learning rate, so that DPO's KL under label
+# noise comes back near its 0%-noise value (3.1). For each noise setting, the learning rate whose
+# seed-0 KL is closest to 3.1 is chosen (KL only, never clean reward), then run for seeds 0-2.
+# Run with --noise_type / --noise_rate and --seed.
 tag: diag_lr1.0e-5
 method: dpo
 noise_type: random

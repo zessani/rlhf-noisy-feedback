@@ -19,7 +19,10 @@ Standardized reward (standardize_reward): before training, the base model answer
 every training prompt once, and the scorer's scores on those replies give a mean
 and std. The reward is then (score - mean) / std, so 1 unit of reward = 1 std of
 base-reply scores whatever the scorer (judge or reward model). That way kl_coef
-means the same trade-off for both.
+means the same trade-off for both. Diagnostic only (configs/diagnostics/): a number in
+fixed_reward_std replaces the scorer's own std, so every reward model is divided by the
+same scale (the 0% RM's std). A noisier RM, whose scores bunch together, then gives a
+weaker reward instead of being stretched back to unit std.
 
 Two optional stabilizers, both off unless set in configs/ppo.yaml:
     - adaptive KL coefficient (kl_target): after each iteration, raise or lower
@@ -633,6 +636,8 @@ def train_ppo(
         reward_norm = base_reward_stats(ref, tok, scorer, prompts, ppo_cfg, base_cfg)
         set_seed(run_cfg["seed"])  # back to this run's own random stream
         print(f"Scorer on base replies to the training prompts: mean {reward_norm[0]:.3f}, std {reward_norm[1]:.3f}")
+        if ppo_cfg.get("fixed_reward_std") is not None:  # diagnostic configs only; the main configs omit it
+            reward_norm = (reward_norm[0], ppo_cfg["fixed_reward_std"])
     for step in range(first_step, total_steps + 1):
         batch_prompts = prompt_rng.sample(prompts, batch_size)
         rollout = collect_rollout(

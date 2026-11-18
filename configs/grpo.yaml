@@ -1,6 +1,6 @@
 # GRPO run (src/grpo.py). Override noise_type / noise_rate / seed from the command line.
 # Every setting it shares with PPO is copied from configs/ppo.yaml, so the two differ only in
-# how the advantage is computed (group baseline instead of value head + GAE).
+# the advantage (group baseline instead of value head + GAE) and the KL (a loss term, not in the reward).
 method: grpo
 noise_type: none
 noise_rate: 0.0
@@ -18,7 +18,8 @@ grpo:
   minibatch_size: 16            # replies per gradient step (as PPO)
   learning_rate: 1.0e-5         # policy (as PPO)
   clip_range: 0.2               # epsilon in the clipped loss (as PPO)
-  kl_coef: 0.3                  # reward penalty per nat of KL from the base model (as PPO)
+  kl_loss_coef: 0.15            # weight of the KL loss term (k3 estimator, per token); not PPO's kl_coef.
+                                #   PROVISIONAL: set by the kl_loss_coef sweep at 0% noise (configs/grpo_sweep/)
   standardize_reward: true      # reward = (score - mean) / std of the scorer on base replies (as PPO)
   max_approx_kl: 0.04           # early stopping of the update epochs (as PPO)
   max_grad_norm: 1.0            # gradient clipping

@@ -1,6 +1,7 @@
-# GRPO kl_coef sweep at 0% noise, seed 0: find the kl_coef whose final KL is near 3.3 (PPO's operating
-# point). configs/grpo.yaml with kl_coef 1.5 and 150 steps; checkpoints at 50 and 100 are evaluated too.
-tag: kl1.5
+# GRPO kl_loss_coef sweep at 0% noise, seed 0 (KL as a separate k3 loss term): find the setting whose
+# final KL is near 3.3. configs/grpo.yaml with kl_loss_coef 0.4 and 150 steps; checkpoints at steps 50
+# and 100 are evaluated too. (The earlier sweep, with the KL in the reward, is in results/grpo_*_kl*/run_config.json.)
+tag: klloss0.4
 method: grpo
 noise_type: none
 noise_rate: 0.0
@@ -17,7 +18,8 @@ grpo:
   minibatch_size: 16            # replies per gradient step (as PPO)
   learning_rate: 1.0e-5         # policy (as PPO)
   clip_range: 0.2               # epsilon in the clipped loss (as PPO)
-  kl_coef: 1.5                  # reward penalty per nat of KL from the base model (as PPO)
+  kl_loss_coef: 0.4             # weight of the KL loss term (k3 estimator, per token); not PPO's kl_coef.
+                                #   PROVISIONAL: set by the kl_loss_coef sweep at 0% noise (configs/grpo_sweep/)
   standardize_reward: true      # reward = (score - mean) / std of the scorer on base replies (as PPO)
   max_approx_kl: 0.04           # early stopping of the update epochs (as PPO)
   max_grad_norm: 1.0            # gradient clipping

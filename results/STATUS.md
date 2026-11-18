@@ -340,6 +340,51 @@ Trial B, training curve:
     - Caveat: the learning rate differs between the 0% run (5e-6) and these runs. The KL is matched; the
       optimizer setting is not. It is a diagnostic; the main protocol keeps the frozen settings.
 
+39. **The GRPO kl_coef sweep (0% noise, seed 0, 150 steps) found no setting near KL 3.3 with a good
+    reward.**
+
+    | kl_coef | step 50: KL / clean | step 100: KL / clean | step 150: KL / clean |
+    |---|---|---|---|
+    | 0.3 (earlier run, 100 steps) | 6.3 (train) / – | 9.12 / 3.50 | – |
+    | 0.6 | 4.47 / 2.48 | 5.97 / 2.41 | 7.19 / 2.41 |
+    | 1.0 | 3.67 / 1.59 | 5.28 / 1.56 | 7.16 / 1.84 |
+    | 1.5 | 3.34 / 1.50 | 5.33 / 1.23 | 5.99 / 1.32 |
+
+    - A higher kl_coef barely lowers KL, which keeps rising in every run. But it costs a lot of clean
+      reward. At about matched KL (3.3–3.7), GRPO scores 1.5–1.6, against PPO's 3.47.
+    - My explanation: our GRPO puts the KL penalty inside each reply's reward and then divides by the
+      group's std. With a large kl_coef, the spread inside a group comes mostly from the sampled
+      log-ratio sum, a noisy estimate of KL. The advantage then chases that noise instead of the RM, and
+      the true KL is not held down.
+    - Standard GRPO (DeepSeekMath) keeps the KL out of the advantage, as a separate loss term (the k3
+      estimator). That is the likely fix; it is a code change, so I am asking first.
+    - No GRPO noise runs.
+40. **PPO with the raw RM score collapses at every kl_coef tried (0.76, 1.5, 3.0; 0% noise, seed 0).**
+    - Eval KL is 32.6, 103 and 113, and clean reward −0.41, −2.03 and −0.82.
+    - Every run blows up around steps 10–16. The value loss grows from 1.4 to 30–12,000, KL with it, and
+      the collapse rule stops the run.
+    - A larger kl_coef is worse: once KL rises, the penalty term makes the value targets larger too.
+    - So no raw kl_coef matches KL 3.73. The raw RM scale breaks our shared-trunk value head.
+      Standardization is needed for stability, so "PPO without standardization" cannot be run as
+      specified.
+    - Proposed alternative (not run; asking first): divide every RM by the same fixed scale, the 0%
+      RM's std (2.53 for seed 0), instead of each RM's own std.
+      - At 0% this is exactly the main run (same KL by construction).
+      - At 20% and 40% the noisy RM's shrinking scale (std 1.00 and 0.40) is no longer undone.
+      - That isolates "how much robustness comes from the rescaling".
+41. **DPO matched-KL diagnostic, 3 seeds (β 0.005, 2 epochs, raised lr).**
+
+    | noise | lr | KL: seeds 0 / 1 / 2 | clean: seeds 0 / 1 / 2 | clean, mean ± std |
+    |---|---|---|---|---|
+    | 30% | 1e-5 | 2.70 / 2.84 / 2.73 | 3.18 / 3.20 / 3.30 | 3.23 ± 0.06 |
+    | 40% | 2e-5 | 3.47 / 6.45 / 4.82 | 3.16 / 3.57 / 3.02 | 3.25 ± 0.29 |
+
+    DPO at 0% (main protocol) scores 3.62 ± 0.04. At matched KL, DPO loses about 0.4 under 30–40% noise,
+    against 1.67 and 2.36 with the frozen settings. At 40% the KL varies a lot between seeds (3.5–6.5),
+    so that match is looser.
+- Seeds 3 and 4 started at 11:34: per seed, RMs, then DPO, then PPO, each at 0%, 30% and 40%. About
+  2 h 45 min.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

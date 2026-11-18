@@ -1,0 +1,6 @@
+{
+  "noise_type": "length_bias",
+  "noise_rate": 0.3,
+  "length_fraction": 0.6211180124223602,
+  "measured_flip_rate": 0.3
+}

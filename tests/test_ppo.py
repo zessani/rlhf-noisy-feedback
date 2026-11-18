@@ -17,6 +17,7 @@ from src.ppo import (
     compute_rewards,
     find_resume_checkpoint,
     has_collapsed,
+    load_scorer,
     load_train_state,
     make_optimizer,
     make_value_head,
@@ -198,7 +199,7 @@ def make_tiny_rollout(policy, value_head, eos_id):
     with torch.no_grad():
         logp_old, _ = policy_logprobs_and_values(policy, value_head, input_ids, attention_mask, positions, eos_id)
     advantages = torch.tensor([[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]])
-    return Rollout(input_ids, attention_mask, positions, logp_old, advantages, torch.zeros(2, 3), 0.0, 0.0, 0.0)
+    return Rollout(input_ids, attention_mask, positions, logp_old, advantages, torch.zeros(2, 3), 0.0, 0.0, 0.0, 0.0)
 
 
 @pytest.mark.parametrize(("max_approx_kl", "expected_epochs"), [(None, 3), (0.0, 1)])
@@ -328,3 +329,14 @@ def test_has_collapsed(degenerate_fracs, window, expected):
 def test_has_collapsed_off_when_limit_is_none():
     history = [{"degenerate_frac": 1.0}] * 5
     assert not has_collapsed(history, window=2, max_degenerate_frac=None)
+
+
+def test_load_scorer_judge_is_the_judge_itself():
+    judge = object()  # stands in for the Judge: load_scorer must hand back this very object
+    assert load_scorer({"reward": "judge"}, {}, judge, CPU, smoke=False) is judge
+
+
+def test_load_scorer_rm_needs_a_trained_reward_model(tmp_path):
+    run_cfg = {"reward": "rm", "noise_type": "random", "noise_rate": 0.1, "seed": 0}
+    with pytest.raises(FileNotFoundError):
+        load_scorer(run_cfg, {"checkpoints_dir": str(tmp_path)}, object(), CPU, smoke=False)

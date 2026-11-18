@@ -1,17 +1,20 @@
 """Unit tests for src/reward_model.py: the Bradley-Terry loss by hand, and the RM's tokenization on a tiny GPT-2."""
 
 import math
+from pathlib import Path
 
 import pytest
 import torch
 from transformers import GPT2Config, GPT2ForSequenceClassification
 
 from src.reward_model import (
+    RewardModel,
     bradley_terry_loss,
     load_rm_tokenizer,
     pair_texts,
     pairwise_accuracy,
     reward_model_scores,
+    rm_checkpoint_dir,
     score_texts,
 )
 
@@ -82,3 +85,20 @@ def test_pairwise_accuracy_counts_wins(tiny_rm):
     rejected_scores = reward_model_scores(rm, tok, rejected, batch_size=2)
     expected = sum(c > r for c, r in zip(chosen_scores, rejected_scores, strict=True)) / 2
     assert pairwise_accuracy(rm, tok, pairs, batch_size=1) == expected
+
+
+def test_reward_model_round_trip_scores_the_same(tiny_rm, tmp_path):
+    # Saved and loaded through RewardModel (what PPO and eval use), the RM gives the same scores.
+    rm, tok = tiny_rm
+    rm.save_pretrained(str(tmp_path))
+    tok.save_pretrained(str(tmp_path))
+    texts = ["Great", "This movie was long and very boring"]
+    loaded = RewardModel(str(tmp_path), torch.device("cpu"))
+    assert loaded.score(texts, batch_size=2) == pytest.approx(reward_model_scores(rm, tok, texts, batch_size=2))
+
+
+def test_rm_checkpoint_dir_matches_the_run_noise():
+    run_cfg = {"noise_type": "random", "noise_rate": 0.1, "seed": 2}
+    base_cfg = {"checkpoints_dir": "checkpoints"}
+    assert rm_checkpoint_dir(run_cfg, base_cfg, smoke=False) == Path("checkpoints/rm_random_0.1_s2")
+    assert rm_checkpoint_dir(run_cfg, base_cfg, smoke=True) == Path("checkpoints/smoke_rm_random_0.1_s2")

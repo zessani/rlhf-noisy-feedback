@@ -71,6 +71,18 @@ def load_reward_model(rm_path: str, device: torch.device) -> tuple[PreTrainedMod
     return rm, tok
 
 
+class RewardModel:
+    """A trained RM with the same interface as the judge, so PPO can use either as its reward."""
+
+    def __init__(self, rm_path: str, device: torch.device) -> None:
+        """Load the RM and its tokenizer from rm_path (set up exactly as in training)."""
+        self.rm, self.tok = load_reward_model(rm_path, device)
+
+    def score(self, texts: list[str], batch_size: int) -> list[float]:
+        """Score each text (prompt + reply). Input: N strings. Output: N scores."""
+        return reward_model_scores(self.rm, self.tok, texts, batch_size)
+
+
 def score_texts(rm: PreTrainedModel, tok: PreTrainedTokenizerBase, texts: list[str]) -> torch.Tensor:
     """RM scores for a batch of texts (gradients flow if enabled). Input: B texts. Output: (B,) scores."""
     device = next(rm.parameters()).device
@@ -192,6 +204,14 @@ def make_rm_name(run_cfg: dict, smoke: bool) -> str:
     return f"smoke_{name}" if smoke else name
 
 
+def rm_checkpoint_dir(run_cfg: dict, base_cfg: dict, smoke: bool) -> Path:
+    """Where the RM for a run's noise setting and seed is saved: checkpoints/rm_<noise>_<rate>_s<seed>.
+
+    PPO (and later GRPO) runs load the RM trained on the same noisy pairs (same noise type, rate and seed).
+    """
+    return Path(base_cfg["checkpoints_dir"]) / make_rm_name(run_cfg, smoke)
+
+
 def parse_args() -> argparse.Namespace:
     """Command-line flags. Noise and seed flags override configs/reward_model.yaml."""
     parser = argparse.ArgumentParser()
@@ -217,7 +237,7 @@ def main() -> None:
 
     run_name = make_rm_name(run_cfg, args.smoke)
     data_dir = Path(base_cfg["smoke"]["data_dir"] if args.smoke else base_cfg["data"]["out_dir"])
-    ckpt_dir = Path(base_cfg["checkpoints_dir"]) / run_name
+    ckpt_dir = rm_checkpoint_dir(run_cfg, base_cfg, args.smoke)
     results_dir = Path(base_cfg["results_dir"]) / run_name
     if not args.force and not args.smoke and already_finished(results_dir, run_cfg):
         print(f"{run_name} already has results in {results_dir}: skipping (use --force to rerun)")

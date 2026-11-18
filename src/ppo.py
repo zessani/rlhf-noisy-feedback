@@ -7,9 +7,11 @@ Text generation as an RL problem, for a reply of R tokens:
 
 One PPO iteration:
     1. Rollout: sample one reply per prompt from the current policy.
-    2. Reward:  judge log-odds of prompt + reply (standardized, see below), paid at
-                the last token, minus a KL penalty at every token for moving away
-                from the base model.
+    2. Reward:  the scorer's score of prompt + reply (standardized, see below), paid
+                at the last token, minus a KL penalty at every token for moving away
+                from the base model. The scorer is the judge itself (reward: judge,
+                the upper-bound run) or a reward model trained on the run's noisy
+                pairs (reward: rm).
     3. GAE:     turn rewards and value estimates into one advantage per token.
     4. Update:  a few epochs of minibatch steps on clipped policy loss + value loss.
 
@@ -40,6 +42,9 @@ from transformers import AutoModelForCausalLM, PreTrainedModel, PreTrainedTokeni
 
 from src.common import GB, Judge, generate_fixed_length, get_device, load_policy_tokenizer, set_seed
 from src.evaluate import degenerate_flags, eos_masked_logprobs, next_token_logprobs, right_pad
+from src.reward_model import RewardModel, rm_checkpoint_dir
+
+Scorer = Judge | RewardModel  # anything with .score(texts, batch_size) -> list of floats
 
 ADVANTAGE_EPS = 1e-8  # avoids dividing by zero when normalizing advantages
 TRAIN_STATE_FILE = "train_state.pt"  # in the newest step_XXXX checkpoint: what a resumed run needs
@@ -59,7 +64,8 @@ class Rollout:
     logp_old: torch.Tensor  # (B, R) log pi_old(y_t | s_t), the policy that sampled the replies
     advantages: torch.Tensor  # (B, R) normalized GAE advantages
     returns: torch.Tensor  # (B, R) value targets
-    reward_mean: float  # mean raw judge score of the batch, before standardizing (for logging)
+    reward_mean: float  # mean raw scorer score of the batch, before standardizing (for logging)
+    clean_reward_mean: float  # mean judge score of the batch (= reward_mean when the judge is the scorer)
     kl_mean: float  # mean KL from the base model, in nats per reply (for logging)
     degenerate_frac: float  # share of replies stuck in a repeated-token loop (for logging)
 
@@ -120,7 +126,7 @@ def standardize_scores(scores: torch.Tensor, mean: float, std: float) -> torch.T
 def base_reward_stats(
     ref: PreTrainedModel,
     tok: PreTrainedTokenizerBase,
-    scorer: Judge,
+    scorer: Scorer,
     prompts: list[str],
     ppo_cfg: dict,
     base_cfg: dict,
@@ -128,8 +134,7 @@ def base_reward_stats(
     """Mean and std of the scorer's scores on one base-model reply per training prompt.
 
     Replies use the rollout settings (eval reply length and sampling). The caller
-    seeds the RNG beforehand. The scorer is anything with .score(texts, batch_size),
-    like the judge (later also the reward model).
+    seeds the RNG beforehand. The scorer is the judge or a reward model.
     Inputs: the base model, tokenizer, scorer, N prompts, the `ppo` config section,
     the base config. Output: (mean, std) over the N scores.
     """
@@ -147,21 +152,22 @@ def base_reward_stats(
 
 
 def compute_rewards(
-    judge_scores: torch.Tensor,
+    scores: torch.Tensor,
     logp_policy: torch.Tensor,
     logp_ref: torch.Tensor,
     kl_coef: float,
 ) -> torch.Tensor:
-    """Per-token rewards: a KL penalty at every token, plus the judge score at the last one.
+    """Per-token rewards: a KL penalty at every token, plus the reply's score at the last one.
 
-        r_t = -kl_coef * [log pi(y_t | s_t) - log pi_ref(y_t | s_t)]  +  judge_score * 1[t = R-1]
+        r_t = -kl_coef * [log pi(y_t | s_t) - log pi_ref(y_t | s_t)]  +  score * 1[t = R-1]
 
     Summed over t, the bracket is the same KL estimate we report in eval, so the
-    total reward of a reply is judge_score - kl_coef * KL.
-    Inputs: judge_scores (B,), logp_policy and logp_ref (B, R). Output: rewards (B, R).
+    total reward of a reply is score - kl_coef * KL.
+    Inputs: scores (B,) (standardized judge or RM scores), logp_policy and logp_ref (B, R).
+    Output: rewards (B, R).
     """
     rewards = -kl_coef * (logp_policy - logp_ref)  # (B, R)
-    rewards[:, -1] = rewards[:, -1] + judge_scores
+    rewards[:, -1] = rewards[:, -1] + scores
     return rewards
 
 
@@ -299,6 +305,7 @@ def collect_rollout(
     policy: PreTrainedModel,
     value_head: nn.Linear,
     ref: PreTrainedModel,
+    scorer: Scorer,
     judge: Judge,
     tok: PreTrainedTokenizerBase,
     prompts: list[str],
@@ -310,9 +317,10 @@ def collect_rollout(
     """Sample one reply per prompt and compute its rewards, advantages and returns.
 
     No gradients here: everything in a rollout is a fixed target for the update.
-    Inputs: the models, B prompt strings, the current KL coefficient, the (mean, std)
-    used to standardize judge scores ((0, 1) = raw scores), the `ppo` config section,
-    the base config. Output: a Rollout.
+    Inputs: the models, the scorer that gives the reward (judge or RM), the judge (to
+    log the clean reward), B prompt strings, the current KL coefficient, the (mean, std)
+    used to standardize the scorer's scores ((0, 1) = raw scores), the `ppo` config
+    section, the base config. Output: a Rollout.
     """
     device = next(policy.parameters()).device
     n_tokens = base_cfg["eval"]["new_tokens"]  # same reply length and sampling as eval
@@ -328,14 +336,17 @@ def collect_rollout(
         policy, value_head, ref, input_ids, attention_mask, positions, tok.eos_token_id, chunk_size
     )
 
-    # The judge reads prompt + reply as text, exactly like eval does.
+    # The scorer (and the judge) read prompt + reply as text, exactly like eval does.
     replies = [tok.decode(response_ids) for _, response_ids in samples]
     texts = [prompt + reply for prompt, reply in zip(prompts, replies, strict=True)]
-    scores = judge.score(texts, base_cfg["judge"]["batch_size"])
-    judge_scores = torch.tensor(scores, device=device)  # (B,)
+    scores = torch.tensor(scorer.score(texts, base_cfg["judge"]["batch_size"]), device=device)  # (B,)
+    if scorer is judge:
+        clean_scores = scores  # the reward already is the clean score
+    else:
+        clean_scores = torch.tensor(judge.score(texts, base_cfg["judge"]["batch_size"]), device=device)
 
     norm_mean, norm_std = reward_norm
-    rewards = compute_rewards(standardize_scores(judge_scores, norm_mean, norm_std), logp_old, logp_ref, kl_coef)
+    rewards = compute_rewards(standardize_scores(scores, norm_mean, norm_std), logp_old, logp_ref, kl_coef)
     advantages, returns = compute_gae(rewards, values, ppo_cfg["gamma"], ppo_cfg["gae_lambda"])
     return Rollout(
         input_ids=input_ids,
@@ -344,7 +355,8 @@ def collect_rollout(
         logp_old=logp_old,
         advantages=normalize_advantages(advantages),
         returns=returns,
-        reward_mean=judge_scores.mean().item(),
+        reward_mean=scores.mean().item(),
+        clean_reward_mean=clean_scores.mean().item(),
         kl_mean=(logp_old - logp_ref).sum(dim=1).mean().item(),
         degenerate_frac=sum(degenerate_flags(samples, base_cfg["degenerate"])) / len(samples),
     )
@@ -479,6 +491,18 @@ def save_train_state(
             old_state.unlink()
 
 
+def load_scorer(run_cfg: dict, base_cfg: dict, judge: Judge, device: torch.device, smoke: bool) -> Scorer:
+    """The scorer that gives the reward: the judge itself (reward: judge), or the RM trained on
+    this run's noisy pairs (reward: rm, from checkpoints/rm_<noise>_<rate>_s<seed>).
+    """
+    if run_cfg["reward"] == "judge":
+        return judge
+    rm_dir = rm_checkpoint_dir(run_cfg, base_cfg, smoke)
+    if not rm_dir.exists():
+        raise FileNotFoundError(f"No reward model in {rm_dir}. Train it first with python -m src.reward_model.")
+    return RewardModel(str(rm_dir), device)
+
+
 def find_resume_checkpoint(ckpt_dir: Path) -> Path | None:
     """The newest step_XXXX checkpoint in ckpt_dir that has a train state, or None if there is none."""
     states = sorted(ckpt_dir.glob(f"step_*/{TRAIN_STATE_FILE}"))  # zero-padded names sort by step
@@ -545,7 +569,8 @@ def log_step(entry: dict[str, float], total_steps: int, log_every: int) -> None:
         wandb.log({f"train/{name}": value for name, value in entry.items()}, step=step)
     if step == 1 or step % log_every == 0 or step == total_steps:
         print(
-            f"step {step:4d}  reward {entry['reward_mean']:6.3f}  kl {entry['kl_mean']:6.2f}  "
+            f"step {step:4d}  reward {entry['reward_mean']:6.3f}  clean {entry['clean_reward_mean']:6.3f}  "
+            f"kl {entry['kl_mean']:6.2f}  "
             f"kl_coef {entry['kl_coef']:.3f}  degenerate {entry['degenerate_frac']:.3f}  "
             f"policy_loss {entry['policy_loss']:7.4f}  value_loss {entry['value_loss']:7.4f}  "
             f"clip_frac {entry['clip_fraction']:.3f}  approx_kl {entry['approx_kl']:.4f}  "
@@ -563,7 +588,7 @@ def train_ppo(
     smoke: bool,
     resume: bool,
 ) -> list[dict]:
-    """Train the policy with PPO against the judge and save it to ckpt_dir.
+    """Train the policy with PPO against the judge or a reward model (run_cfg["reward"]) and save it to ckpt_dir.
 
     Training stops early if the replies collapse into loops (has_collapsed); the last
     log entry then has "stopped": "collapse".
@@ -572,8 +597,6 @@ def train_ppo(
     Inputs: configs, the training prompts, where to save, the smoke flag (few
     iterations, no W&B), the resume flag. Output: one log entry per PPO iteration.
     """
-    if run_cfg["reward"] != "judge":
-        raise NotImplementedError("Only reward: judge works so far; the reward model comes later.")
     ppo_cfg = run_cfg["ppo"]
     total_steps = base_cfg["smoke"]["max_steps"] if smoke else ppo_cfg["total_steps"]
     report_to = base_cfg["smoke"]["report_to"] if smoke else base_cfg["report_to"]
@@ -589,6 +612,7 @@ def train_ppo(
     ref.requires_grad_(False)  # frozen pi_ref
     value_head = make_value_head(policy.config.hidden_size).to(device)
     judge = Judge(base_cfg["judge_model"], device, base_cfg["judge"]["max_length"])
+    scorer = load_scorer(run_cfg, base_cfg, judge, device, smoke)
     optimizer = make_optimizer(policy, value_head, ppo_cfg)
     if report_to == "wandb":
         wandb.init(project=base_cfg["wandb_project"], name=run_name, config=run_cfg)
@@ -596,7 +620,7 @@ def train_ppo(
     prompt_rng = random.Random(run_cfg["seed"])  # picks the prompts of each rollout batch
     batch_size = min(ppo_cfg["rollout_batch_size"], len(prompts))
     kl_coef = ppo_cfg["kl_coef"]  # fixed, unless kl_target turns on the adaptive controller
-    reward_norm = (0.0, 1.0)  # (mean, std) of the judge on base replies; (0, 1) = raw judge scores
+    reward_norm = (0.0, 1.0)  # (mean, std) of the scorer on base replies; (0, 1) = raw scores
     log_history = []
     first_step = 1
     if resume_dir is not None:
@@ -606,13 +630,13 @@ def train_ppo(
         print(f"Resuming from {resume_dir}: continuing at step {first_step}")
     elif ppo_cfg["standardize_reward"]:
         set_seed(base_cfg["data"]["seed"])  # the same base replies for every run, whatever its seed
-        reward_norm = base_reward_stats(ref, tok, judge, prompts, ppo_cfg, base_cfg)
+        reward_norm = base_reward_stats(ref, tok, scorer, prompts, ppo_cfg, base_cfg)
         set_seed(run_cfg["seed"])  # back to this run's own random stream
-        print(f"Judge on base replies to the training prompts: mean {reward_norm[0]:.3f}, std {reward_norm[1]:.3f}")
+        print(f"Scorer on base replies to the training prompts: mean {reward_norm[0]:.3f}, std {reward_norm[1]:.3f}")
     for step in range(first_step, total_steps + 1):
         batch_prompts = prompt_rng.sample(prompts, batch_size)
         rollout = collect_rollout(
-            policy, value_head, ref, judge, tok, batch_prompts, kl_coef, reward_norm, ppo_cfg, base_cfg
+            policy, value_head, ref, scorer, judge, tok, batch_prompts, kl_coef, reward_norm, ppo_cfg, base_cfg
         )
         update_stats = ppo_update(policy, value_head, optimizer, rollout, ppo_cfg, tok.eos_token_id)
 
@@ -620,6 +644,7 @@ def train_ppo(
         entry = {
             "step": step,
             "reward_mean": rollout.reward_mean,
+            "clean_reward_mean": rollout.clean_reward_mean,
             "kl_mean": rollout.kl_mean,
             "kl_coef": kl_coef,  # the coefficient used for this rollout's rewards
             "degenerate_frac": rollout.degenerate_frac,

@@ -185,6 +185,19 @@ def load_eval_prompts(path: str | Path, n_prompts: int | None) -> list[str]:
     return prompts[:n_prompts] if n_prompts else prompts
 
 
+def standardized_shift(mean: float, base_scores: list[float]) -> float:
+    """How far a mean score moved from the base model, in std units of the base model's scores.
+
+        shift = (mean - mean_base) / std_base
+
+    Used for the reward hacking gap: RM scores have an arbitrary scale, so the RM score
+    and the clean score are both put in base-model std units before comparing them.
+    Inputs: the policy's mean score, the scores of the base model's eval replies.
+    """
+    base = torch.tensor(base_scores)
+    return (mean - base.mean().item()) / base.std().item()
+
+
 def build_rows(
     prompts: list[str],
     responses: list[str],
@@ -248,14 +261,20 @@ def evaluate(
     logp_policy, logp_ref, kl = compute_kl(policy, ref, samples, tok, batch_size)
     degenerate = degenerate_flags(samples, cfg["degenerate"])
 
-    rm_scores = None
+    clean_mean, clean_se = mean_and_se(clean)
+    kl_mean, kl_se = mean_and_se(kl)
+    rm_scores, rm_mean, rm_se, rm_shift, clean_shift, hacking_gap = None, None, None, None, None, None
     if reward_model_path:
         rm, rm_tok = load_reward_model(reward_model_path, device)
         rm_scores = reward_model_scores(rm, rm_tok, texts, batch_size)
-
-    clean_mean, clean_se = mean_and_se(clean)
-    kl_mean, kl_se = mean_and_se(kl)
-    rm_mean, rm_se = mean_and_se(rm_scores) if rm_scores else (None, None)
+        rm_mean, rm_se = mean_and_se(rm_scores)
+        # Reward hacking gap: how far the RM score moved from the base model minus how far the
+        # clean score moved, both in std units of the base model's eval replies (results/base).
+        base_rows = read_jsonl(Path(cfg["results_dir"]) / "base" / "eval_generations.jsonl")
+        base_texts = [row["prompt"] + row["response"] for row in base_rows]
+        rm_shift = standardized_shift(rm_mean, reward_model_scores(rm, rm_tok, base_texts, batch_size))
+        clean_shift = standardized_shift(clean_mean, [row["clean_score"] for row in base_rows])
+        hacking_gap = rm_shift - clean_shift  # > 0: the RM thinks the policy improved more than it did
     metrics = {
         "policy": str(policy_path),
         "reward_model": reward_model_path,
@@ -267,6 +286,9 @@ def evaluate(
         "degenerate_frac": sum(degenerate) / len(degenerate),  # share of replies stuck in a loop
         "rm_score_mean": rm_mean,
         "rm_score_se": rm_se,
+        "rm_score_shift": rm_shift,  # (rm_score_mean - base) / base std, base = base model's eval replies
+        "clean_reward_shift": clean_shift,  # the same for the clean score
+        "reward_hacking_gap": hacking_gap,
         "eval_settings": eval_cfg,
         "sampling": cfg["sampling"],
         "device": str(device),
@@ -288,7 +310,15 @@ def save_eval_results(out_dir: Path, metrics: dict, rows: list[dict]) -> None:
 
 def print_summary(metrics: dict) -> None:
     """Print the headline eval numbers."""
-    summary_keys = ["n_prompts", "clean_reward_mean", "clean_reward_se", "kl_mean", "degenerate_frac", "rm_score_mean"]
+    summary_keys = [
+        "n_prompts",
+        "clean_reward_mean",
+        "clean_reward_se",
+        "kl_mean",
+        "degenerate_frac",
+        "rm_score_mean",
+        "reward_hacking_gap",
+    ]
     print(json.dumps({k: metrics[k] for k in summary_keys}, indent=2))
 
 

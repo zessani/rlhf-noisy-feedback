@@ -7,6 +7,9 @@ Usage:
     python -m src.train --method dpo --smoke               # Mac smoke test: tiny data, few steps, no W&B
     python -m src.train --method ppo                       # PPO with the judge as reward, configs/ppo.yaml
     python -m src.train --method ppo --force               # rerun from scratch even if results exist
+    python -m src.train --method ppo --reward rm --noise_type random --noise_rate 0.1
+                                                           # PPO against the RM trained on those noisy pairs
+    python -m src.train --method grpo                      # GRPO against the RM, configs/grpo.yaml
 
 A run whose results/<run_name>/eval_metrics.json exists is skipped. A PPO run that
 stopped early resumes from its newest checkpoints/<run_name>/step_XXXX.
@@ -40,10 +43,12 @@ from src.common import (
     set_seed,
 )
 from src.evaluate import evaluate, print_summary, save_eval_results
+from src.grpo import train_grpo
 from src.noise import apply_noise
 from src.ppo import train_ppo
+from src.reward_model import rm_checkpoint_dir
 
-METHODS = ["dpo", "ppo"]  # grpo comes next
+METHODS = ["dpo", "ppo", "grpo"]
 
 
 def make_run_name(run_cfg: dict, smoke: bool) -> str:
@@ -152,7 +157,17 @@ def log_eval_to_wandb(metrics: dict) -> None:
     """Add the final eval numbers to the W&B run that training opened, then close it."""
     if wandb.run is None:
         return
-    keys = ["clean_reward_mean", "clean_reward_se", "kl_mean", "kl_se", "degenerate_frac", "rm_score_mean"]
+    keys = [
+        "clean_reward_mean",
+        "clean_reward_se",
+        "kl_mean",
+        "kl_se",
+        "degenerate_frac",
+        "rm_score_mean",
+        "rm_score_shift",
+        "clean_reward_shift",
+        "reward_hacking_gap",
+    ]
     wandb.run.summary.update({f"eval/{k}": metrics[k] for k in keys if metrics[k] is not None})
     wandb.finish()
 
@@ -163,6 +178,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--method", required=True, choices=METHODS)
     parser.add_argument("--config", help="run config (default: configs/<method>.yaml)")
     parser.add_argument("--base_config", default="configs/base.yaml")
+    parser.add_argument("--reward", choices=["judge", "rm"], help="PPO reward (default: from the config)")
     parser.add_argument("--noise_type")
     parser.add_argument("--noise_rate", type=float)
     parser.add_argument("--seed", type=int)
@@ -184,11 +200,11 @@ def main() -> None:
     args = parse_args()
     base_cfg = load_config(args.base_config)
     run_cfg = load_config(args.config or f"configs/{args.method}.yaml")
-    for key in ("noise_type", "noise_rate", "seed"):
+    for key in ("reward", "noise_type", "noise_rate", "seed"):
         if getattr(args, key) is not None:
             run_cfg[key] = getattr(args, key)
-    if run_cfg["method"] == "ppo" and run_cfg["noise_type"] != "none":
-        raise NotImplementedError("PPO only has the judge as reward so far, which uses no labels to noise.")
+    if run_cfg.get("reward") == "judge" and run_cfg["noise_type"] != "none":
+        raise ValueError("The judge as reward uses no labels, so label noise does not apply: use --reward rm.")
 
     run_name = make_run_name(run_cfg, args.smoke)
     data_dir = Path(base_cfg["smoke"]["data_dir"] if args.smoke else base_cfg["data"]["out_dir"])
@@ -212,13 +228,19 @@ def main() -> None:
         save_json(results_dir / "noise_stats.json", noise_stats)
         log_history = train_dpo(run_cfg, base_cfg, pairs, ckpt_dir, run_name, args.smoke)
     else:
-        prompts = [pair["prompt"] for pair in pairs]  # PPO only uses the prompts, not the replies
-        log_history = train_ppo(run_cfg, base_cfg, prompts, ckpt_dir, run_name, args.smoke, resume=not start_over)
+        prompts = [pair["prompt"] for pair in pairs]  # PPO and GRPO only use the prompts (the RM saw the labels)
+        if run_cfg["method"] == "ppo":
+            log_history = train_ppo(run_cfg, base_cfg, prompts, ckpt_dir, run_name, args.smoke, resume=not start_over)
+        else:
+            log_history = train_grpo(run_cfg, base_cfg, prompts, ckpt_dir, run_name, args.smoke)
     save_run_files(results_dir, run_cfg, base_cfg, log_history)
 
     n_eval = base_cfg["smoke"]["n_eval_prompts"] if args.smoke else None
     eval_prompts = data_dir / "eval_prompts.jsonl"
-    metrics, rows = evaluate(str(ckpt_dir), base_cfg, n_prompts=n_eval, eval_prompts_path=eval_prompts)
+    rm_dir = str(rm_checkpoint_dir(run_cfg, base_cfg, args.smoke)) if run_cfg.get("reward") == "rm" else None
+    metrics, rows = evaluate(
+        str(ckpt_dir), base_cfg, reward_model_path=rm_dir, n_prompts=n_eval, eval_prompts_path=eval_prompts
+    )
     save_eval_results(results_dir, metrics, rows)
     log_eval_to_wandb(metrics)
     print_summary(metrics)

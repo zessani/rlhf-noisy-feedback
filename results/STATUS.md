@@ -320,6 +320,26 @@ Trial B, training curve:
     - Next: raw kl_coef 1.5 and 3.0 at 0%, to find a stable setting with KL near 3.73. Then 20% and 40%
       at that fixed kl_coef.
 
+38. **DPO matched-KL diagnostic, learning-rate sweep (seed 0, β 0.005, 2 epochs).**
+
+    | noise | lr | KL | clean reward |
+    |---|---|---|---|
+    | 30% | 1e-5 | 2.70 | 3.18 ± 0.11 |
+    | 30% | 2e-5 | 9.21 | 4.54 ± 0.06 |
+    | 30% | 4e-5 | 26.95 | 4.98 ± 0.05 |
+    | 40% | 2e-5 | 3.47 | 3.16 ± 0.11 |
+    | 40% | 4e-5 | 13.33 | 4.26 ± 0.07 |
+    | 40% | 8e-5 | 45.49 | 4.33 ± 0.07 (1.2% loops) |
+
+    - The learning rate closest to KL 3.1 is chosen: 1e-5 at 30%, 2e-5 at 40%. Seeds 1 and 2 are queued at
+      those rates.
+    - Surprising: at matched KL, DPO under 30–40% noise scores about 3.2, against 3.58 at 0% noise. The
+      drop is about 0.4, not 1.7–2.4. Most of DPO's drop in the main protocol is "moved less".
+    - At a higher KL, noisy-label DPO even passes 0%-noise DPO (4.54 at KL 9.2). The main protocol caps
+      DPO at KL 3.1 through its lr.
+    - Caveat: the learning rate differs between the 0% run (5e-6) and these runs. The KL is matched; the
+      optimizer setting is not. It is a diagnostic; the main protocol keeps the frozen settings.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

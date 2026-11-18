@@ -27,9 +27,11 @@ Progress:
 - Done: RMs for all 7 noise settings, DPO for all 7, PPO vs the 0% RM (gate passed, decision 31).
 - Done: GRPO vs the 0% RM (decision 32).
 - Done: PPO vs the RM for the other 6 noise settings; `results/noise_seed0.md` + plot (decision 33).
-- Seed-0 sanity check passed (decision 34), so **seeds 1 and 2 started at 23:30** (tmux window
-  `seeds12`): 14 RMs (~3 min each), then 14 DPO (~2 min), then 14 PPO-vs-RM (~22 min). About 6.3 h,
-  done around 05:50. Each run is pushed as it finishes. I stop when you come back.
+- Seed-0 sanity check passed (decision 34), so seeds 1 and 2 ran overnight (23:30 to 05:46): 14 RMs,
+  14 DPO, 14 PPO-vs-RM. All finished and pushed; no collapses.
+- Done: `results/noise_seeds012.md` + `results/noise_seeds012.png`, the mean over 3 seeds (decision 35).
+  `scripts/summarize_noise.py` gained `--seeds 0 1 2` for it (reviewed by a subagent).
+- **The overnight plan is complete. Nothing is running or queued.** Waiting for your review.
 
 Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
 table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.
@@ -252,6 +254,25 @@ Trial B, training curve:
     base (DPO 3.58, PPO 3.47 vs 0.38). No run collapsed or stopped early. The only degenerate replies are
     0.2% (1 reply) for DPO at 40% random. Order: RMs, then DPO, then PPO, each over all 7 settings, seed 1
     before seed 2. Same frozen settings as seed 0 (kl_coef 0.3, 100 steps, β 0.005). No GRPO.
+
+35. **Over 3 seeds, PPO is still more robust on average, but it is much less predictable at high random
+    noise.** Full table in `results/noise_seeds012.md`.
+    - At 0% noise the two methods tie: DPO 3.62 ± 0.04, PPO 3.59 ± 0.12 (std across seeds).
+    - Drop vs 0%, PPO vs DPO:
+      - random 0.2: −0.07 vs 0.95.
+      - random 0.3: 0.50 ± 0.73 vs 1.67 ± 0.03.
+      - random 0.4: 1.61 ± 0.89 vs 2.36 ± 0.09.
+      - `hard_pair`: 0.17 vs 0.99.
+      - `length_bias`: 0.26 vs 2.24.
+    - Surprising: seed 2 goes badly for PPO at 30% and 40% random (2.24 and 0.96, vs about 3.5 and 2.5 for
+      the other seeds). Its RMs are the weakest at every random level. At 40% the RM is at 54.2% clean
+      val accuracy and agrees more with the noisy labels than the clean ones.
+    - PPO's clean reward tracks RM val accuracy closely (correlation 0.87 outside `length_bias`).
+      `length_bias` is the exception: those RMs' errors are length errors, which don't matter at a fixed
+      40-token reply length.
+    - DPO is very consistent across seeds (std ~0.1) and drops about 0.6 per 10 points of random noise.
+    - Suggested follow-ups, none run: more PPO seeds at 30–40%; PPO without reward standardization; DPO
+      with a different β or a noise-robust loss under noise.
 
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 

@@ -24,7 +24,8 @@ Progress:
 - Step 1 done (`results/frontier.md`). Provisional pick: PPO kl_coef 0.3 with 100 steps (KL 3.30) and
   DPO β 0.005 (KL 3.08). See decision 25.
 - 0% RM gate passed: 82.0% clean val accuracy.
-- Running (started 20:20): RMs for the 6 noisy settings, DPO for all 7, PPO vs the 0% RM, GRPO at 0%.
+- Done: RMs for all 7 noise settings, DPO for all 7, PPO vs the 0% RM (gate passed, decision 31).
+- Running: GRPO vs the 0% RM, then PPO vs the RM for the other 6 noise settings.
 
 Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
 table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.
@@ -194,6 +195,27 @@ Trial B, training curve:
 28. **Reward models on the 5,000 pairs score base replies higher than the judge does.** The smoke RM
     had mean 4.85 and std 2.36, against the judge's 0.37 and 3.25. Standardization takes this out:
     each scorer gets its own mean and std.
+
+29. **Seed-0 reward models (all 7).** Accuracy on the 500 clean validation pairs:
+    - none 82.0%, random 0.1 82.0%, 0.2 78.4%, 0.3 71.2%, 0.4 62.8%.
+    - hard_pair 75.4% (measured flip rate 0.294), length_bias 62.0%.
+
+    Surprising: at the same 30% flip rate, **length_bias is by far the worst.**
+    - Its RM agrees with the biased training labels 79.1% of the time but with the clean labels only
+      63.3%. It learned "longer is better", a pattern that is easy to fit.
+    - Under random noise the RM agrees *more* with the clean labels than with the noisy ones it was
+      trained on (e.g. 0.3: 71.8% vs 64.9%). Random flips average out; a consistent bias does not.
+    - hard_pair is the mildest: its flips sit on pairs the judge found close, where the labels matter
+      least.
+30. **DPO under noise moves less, not just in the wrong direction.** Its KL falls with noise: 3.08 at
+    0% to 0.22 at 40% random, and 0.39 for length_bias. Conflicting labels cancel out, so the
+    policy stays near the base. A clean-reward drop at lower KL is therefore partly "learned less"
+    and partly "learned the wrong thing". The noise write-up reports both numbers.
+31. **The PPO-vs-RM gate passed.** At 0% noise, PPO against the RM reaches clean reward 3.47 ± 0.11
+    (base 0.38), KL 3.73, 0% loops, no collapse stop. Reward hacking gap +0.22: the RM score moved
+    1.19 base-std, the clean score 0.97. The RM on base replies to the training prompts has mean
+    3.03, std 2.53 (its scale is arbitrary; standardization handles it). The other 6 noise settings
+    are queued right after GRPO.
 
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 

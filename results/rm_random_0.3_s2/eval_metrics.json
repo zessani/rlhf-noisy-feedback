@@ -1,0 +1,6 @@
+{
+  "run_name": "rm_random_0.3_s2",
+  "val_accuracy": 0.644,
+  "train_accuracy_noisy_labels": 0.6432,
+  "train_accuracy_clean_labels": 0.706
+}

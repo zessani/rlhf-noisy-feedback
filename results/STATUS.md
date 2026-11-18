@@ -20,6 +20,12 @@ Overnight plan, in order (each run is pushed to `lab-pc` as it finishes):
 6. `results/noise_seed0.md` + plot.
 7. Only if the gates passed and seed 0 looks sane: seeds 1 and 2 (RMs, then DPO, then PPO).
 
+Progress:
+- Step 1 done (`results/frontier.md`). Provisional pick: PPO kl_coef 0.3 with 100 steps (KL 3.30) and
+  DPO β 0.005 (KL 3.08). See decision 25.
+- 0% RM gate passed: 82.0% clean val accuracy.
+- Running (started 20:20): RMs for the 6 noisy settings, DPO for all 7, PPO vs the 0% RM, GRPO at 0%.
+
 Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
 table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.
 

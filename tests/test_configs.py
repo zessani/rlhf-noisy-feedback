@@ -6,8 +6,8 @@ separate KL loss term (kl_loss_coef), so the two numbers mean different things.
 
 from src.common import load_config
 
+# total_steps is not shared: GRPO's step count is set by its own kl_loss_coef sweep (configs/grpo_sweep/).
 SHARED_KEYS = [
-    "total_steps",
     "rollout_chunk_size",
     "ppo_epochs",
     "minibatch_size",

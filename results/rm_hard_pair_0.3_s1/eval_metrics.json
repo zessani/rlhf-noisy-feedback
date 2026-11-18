@@ -1,0 +1,6 @@
+{
+  "run_name": "rm_hard_pair_0.3_s1",
+  "val_accuracy": 0.8,
+  "train_accuracy_noisy_labels": 0.7052,
+  "train_accuracy_clean_labels": 0.7842
+}

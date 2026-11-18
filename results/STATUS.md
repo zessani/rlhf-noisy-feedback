@@ -31,7 +31,29 @@ Progress:
   14 DPO, 14 PPO-vs-RM. All finished and pushed; no collapses.
 - Done: `results/noise_seeds012.md` + `results/noise_seeds012.png`, the mean over 3 seeds (decision 35).
   `scripts/summarize_noise.py` gained `--seeds 0 1 2` for it (reviewed by a subagent).
-- **The overnight plan is complete. Nothing is running or queued.** Waiting for your review.
+- The overnight plan is complete.
+
+2026-11-18 (morning):
+- **Operating point accepted by Zayyan:** β 0.005, kl_coef 0.3, 100 steps (no longer provisional).
+- Git: every lab PC commit had the wrong author email. Author and committer were rewritten to
+  Zayyan Essani <zayyan.essani@gmail.com> on `lab-pc`, `main`, `mac` and `lab-pc-dev`. Trees, dates and
+  messages are unchanged (checked commit by commit), and the branches were force-pushed. The Mac must
+  reset its `main` and `mac` to `origin/` before pulling.
+- Queued (seed 0 first, pushed after each run):
+  1. A DPO β sweep at 30% random (β 0.002 → 0.0001), seed 0. It was the first diagnostic asked for and
+     is kept as a side note: does a smaller β alone raise DPO's KL under noise?
+  2. Calibration:
+     - PPO with the raw RM score at 0% (kl_coef 0.76 = 0.3 × the 0% RM's std 2.53, so the same trade-off
+       as the standardized run; adjusted if its KL is not near 3.73).
+     - DPO learning-rate sweep at 30% and 40% random (seed 0).
+     - GRPO kl_coef sweep at 0% (0.6 / 1.0 / 1.5, 150 steps, evals at 50 / 100 / 150).
+  3. Then:
+     - PPO raw at 20% and 40% (fixed kl_coef).
+     - DPO at the chosen learning rates, seeds 1 and 2.
+     - Seeds 3 and 4 at 30% and 40% random: RMs, DPO, PPO.
+- **DPO matched-KL diagnostic:** I raise the learning rate rather than the epochs. It keeps 2 passes over
+  each noisy pair and the same run time; only the step size changes. It is a diagnostic: the main
+  protocol keeps the frozen settings.
 
 Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
 table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.

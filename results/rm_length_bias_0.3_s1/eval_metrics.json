@@ -1,0 +1,6 @@
+{
+  "run_name": "rm_length_bias_0.3_s1",
+  "val_accuracy": 0.584,
+  "train_accuracy_noisy_labels": 0.7966,
+  "train_accuracy_clean_labels": 0.6158
+}

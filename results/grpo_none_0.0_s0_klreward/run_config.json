@@ -69,5 +69,6 @@
       "new_tokens": 40,
       "batch_size": 50
     }
-  }
+  },
+  "tag": "klreward"
 }

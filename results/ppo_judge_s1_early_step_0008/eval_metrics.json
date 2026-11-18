@@ -1,0 +1,29 @@
+{
+  "policy": "checkpoints/ppo_judge_s1_early/step_0008",
+  "reward_model": null,
+  "n_prompts": 500,
+  "clean_reward_mean": 3.163681283161044,
+  "clean_reward_se": 0.15055810409759235,
+  "kl_mean": 9.764826034545898,
+  "kl_se": 0.2731099240568646,
+  "degenerate_frac": 0.002,
+  "rm_score_mean": null,
+  "rm_score_se": null,
+  "eval_settings": {
+    "seed": 1234,
+    "new_tokens": 40,
+    "batch_size": 50
+  },
+  "sampling": {
+    "temperature": 1.0,
+    "top_k": 0,
+    "top_p": 1.0
+  },
+  "device": "cuda",
+  "git_commit": "8451f50",
+  "versions": {
+    "torch": "2.15.0+cu132",
+    "transformers": "5.22.2",
+    "trl": "1.17.1"
+  }
+}

@@ -25,7 +25,8 @@ Progress:
   DPO β 0.005 (KL 3.08). See decision 25.
 - 0% RM gate passed: 82.0% clean val accuracy.
 - Done: RMs for all 7 noise settings, DPO for all 7, PPO vs the 0% RM (gate passed, decision 31).
-- Running: GRPO vs the 0% RM, then PPO vs the RM for the other 6 noise settings.
+- Done: GRPO vs the 0% RM (decision 32).
+- Running (21:18, about 2.2 h): PPO vs the RM for the other 6 noise settings. Then `results/noise_seed0.md`.
 
 Earlier today (done): DPO and judge-PPO for seeds 0-2 (raw reward, kl_coef 0.1, 300 steps), reward-vs-KL
 table for seed 0 (`results/ppo_vs_dpo_kl.md`), saving / resume / skip.
@@ -216,6 +217,18 @@ Trial B, training curve:
     1.19 base-std, the clean score 0.97. The RM on base replies to the training prompts has mean
     3.03, std 2.53 (its scale is arbitrary; standardization handles it). The other 6 noise settings
     are queued right after GRPO.
+
+32. **GRPO at 0% noise, against the 0% RM (seed 0, the only GRPO run): clean reward 3.50 ± 0.11,
+    KL 9.12 ± 0.19, 0% loops, no collapse stop. Reward hacking gap +0.26** (RM moved 1.24 base-std,
+    clean 0.98).
+    - Next to PPO (3.47 at KL 3.73), GRPO reaches the same clean reward at about 2.4× the KL, and its
+      KL was still rising at step 100 (4.9 at step 20, 6.3 at step 50, 9.4 at step 100).
+    - Surprising: the same kl_coef does not give the same KL. My explanation: GRPO divides each
+      group's reward, KL term included, by that group's std, so the KL penalty's weight changes from
+      group to group (noted in the review). PPO's per-token KL penalty goes through the value head
+      and GAE instead.
+    - So the comparison is **not at matched KL**. The fair fix would be a GRPO kl_coef sweep, like
+      PPO's frontier. I did not run it: the plan was one GRPO run, and you'll decide.
 
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 

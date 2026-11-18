@@ -64,7 +64,17 @@ def test_grpo_update_raises_good_replies_and_stops_early(max_approx_kl, expected
     with torch.no_grad():
         logp_old = policy_logprobs(policy, input_ids, attention_mask, positions, eos_id)
     advantages = torch.tensor([[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]])  # reply 0 good, reply 1 bad
-    rollout = GroupRollout(input_ids, attention_mask, positions, logp_old, advantages, 0.0, 0.0, 0.0, 0.0)
+    rollout = GroupRollout(
+        input_ids=input_ids,
+        attention_mask=attention_mask,
+        positions=positions,
+        logp_old=logp_old,
+        advantages=advantages,
+        reward_mean=0.0,
+        clean_reward_mean=0.0,
+        kl_mean=0.0,
+        degenerate_frac=0.0,
+    )
     cfg = {"minibatch_size": 1, "ppo_epochs": 3, "clip_range": 0.2, "max_grad_norm": 1.0}
     cfg["max_approx_kl"] = max_approx_kl
     optimizer = torch.optim.Adam(policy.parameters(), lr=1e-2)

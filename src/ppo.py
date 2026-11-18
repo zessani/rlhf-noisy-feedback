@@ -128,22 +128,22 @@ def base_reward_stats(
     tok: PreTrainedTokenizerBase,
     scorer: Scorer,
     prompts: list[str],
-    ppo_cfg: dict,
+    rollout_cfg: dict,
     base_cfg: dict,
 ) -> tuple[float, float]:
     """Mean and std of the scorer's scores on one base-model reply per training prompt.
 
     Replies use the rollout settings (eval reply length and sampling). The caller
     seeds the RNG beforehand. The scorer is the judge or a reward model.
-    Inputs: the base model, tokenizer, scorer, N prompts, the `ppo` config section,
-    the base config. Output: (mean, std) over the N scores.
+    Inputs: the base model, tokenizer, scorer, N prompts, the `ppo` or `grpo` config
+    section (for rollout_chunk_size), the base config. Output: (mean, std) over the N scores.
     """
     samples = generate_fixed_length(
         ref,
         tok,
         prompts,
         n_tokens=base_cfg["eval"]["new_tokens"],
-        batch_size=ppo_cfg["rollout_chunk_size"],
+        batch_size=rollout_cfg["rollout_chunk_size"],
         sampling_cfg=base_cfg["sampling"],
     )
     texts = [prompt + tok.decode(response_ids) for prompt, (_, response_ids) in zip(prompts, samples, strict=True)]

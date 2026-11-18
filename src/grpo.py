@@ -15,6 +15,12 @@ its own group:
 Differences from the DeepSeek paper, to keep the comparison with our PPO fair: the KL
 penalty sits in the reward (like our PPO) instead of a separate loss term, and the loss
 is a mean over all tokens (like our PPO).
+
+Differences from our PPO that come with the method (worth saying in the write-up):
+    - Each step sees 32 different prompts (8 replies each); PPO sees 256 (1 reply each).
+    - Dividing by the group std rescales each group's whole reward, KL term included, so
+      in a group whose scores barely differ the KL differences weigh more. PPO instead
+      normalizes advantages over the whole batch.
 """
 
 import random

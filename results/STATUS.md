@@ -385,6 +385,35 @@ Trial B, training curve:
 - Seeds 3 and 4 started at 11:34: per seed, RMs, then DPO, then PPO, each at 0%, 30% and 40%. About
   2 h 45 min.
 
+42. **2026-11-18 afternoon (provisional).**
+    - **Seeds 3 and 4** at 0%, 30% and 40% are done, so every seed has its own 0% baseline.
+      - First collapse in the main protocol: PPO, 40% random, seed 4. The collapse rule stopped it at step
+        47 (KL 17, 28% loops).
+      - PPO's KL at 0% is higher than DPO's: 4.14 vs 3.15 over 5 seeds.
+    - **Approved by Zayyan:**
+      - The fixed-scale PPO ablation replaces raw scores. Every RM is divided by the 0% RM's std (2.529,
+        seed 0); at 20% and 40%, seed 0.
+      - GRPO now has the KL as a separate k3 loss term (`kl_loss_coef`, DeepSeekMath), no longer inside
+        the reward. The old run was renamed `grpo_none_0.0_s0_klreward`.
+      - Matched KL is a second full protocol for DPO.
+    - **Matched-KL protocol for DPO.**
+      - Per noise setting, the learning rate whose seed-0 KL is closest to 3.1 is chosen, by KL only. It
+        is then run for seeds 0–2. The rule is in code: `scripts/summarize_noise.py`, `choose_matched_lr`.
+      - Seed-0 grid results: 10%: 6e-6 (KL 3.10); 20%: 7e-6 (2.82); 30%: 1.1e-5 (3.25); 40%: 1.8e-5
+        (2.85); `hard_pair`: 8e-6 (3.39).
+      - `length_bias` reached only KL 1.96 at 2e-5, so 2.4e-5, 2.8e-5 and 3.2e-5 run tonight before the
+        choice.
+    - **GRPO noise runs are pre-approved behind a gate**, applied automatically tonight:
+      - final KL within 1 nat of 3.3;
+      - clean reward ≥ 3.0 at 0%;
+      - no collapse;
+      - KL no longer rising, defined as the mean train KL over steps 131–150 at most 0.2 nats above
+        steps 111–130.
+
+      If it passes, `configs/grpo.yaml` is frozen at 150 steps and 21 GRPO runs follow (7 settings × seeds
+      0–2, seed 0 first). The outcome is appended below automatically.
+    - `results/examples.md` (`scripts/make_examples.py`): example completions for the professor.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

@@ -1,0 +1,66 @@
+{
+  "run": {
+    "tag": "diag_lr7.0e-6",
+    "method": "dpo",
+    "noise_type": "random",
+    "noise_rate": 0.2,
+    "seed": 2,
+    "dpo": {
+      "beta": 0.005,
+      "learning_rate": 7e-06,
+      "num_train_epochs": 2,
+      "per_device_train_batch_size": 16,
+      "gradient_accumulation_steps": 4,
+      "warmup_steps": 0.1,
+      "lr_scheduler_type": "cosine",
+      "max_length": 128,
+      "logging_steps": 5
+    }
+  },
+  "base": {
+    "policy_model": "lvwerra/gpt2-imdb",
+    "judge_model": "lvwerra/distilbert-imdb",
+    "dataset": "stanfordnlp/imdb",
+    "judge": {
+      "max_length": 512,
+      "batch_size": 64
+    },
+    "data": {
+      "seed": 0,
+      "n_train_prompts": 5000,
+      "n_val_prompts": 500,
+      "n_eval_prompts": 500,
+      "prompt_min_words": 2,
+      "prompt_max_words": 8,
+      "pair_min_tokens": 20,
+      "pair_max_tokens": 60,
+      "gen_batch_size": 64,
+      "out_dir": "data"
+    },
+    "sampling": {
+      "temperature": 1.0,
+      "top_k": 0,
+      "top_p": 1.0
+    },
+    "gpu_headroom_gb": 1.0,
+    "results_dir": "results",
+    "checkpoints_dir": "checkpoints",
+    "wandb_project": "rlhf-noisy-feedback",
+    "report_to": "wandb",
+    "smoke": {
+      "data_dir": "data_smoke",
+      "max_steps": 3,
+      "n_eval_prompts": 16,
+      "report_to": "none"
+    },
+    "degenerate": {
+      "window": 16,
+      "max_period": 4
+    },
+    "eval": {
+      "seed": 1234,
+      "new_tokens": 40,
+      "batch_size": 50
+    }
+  }
+}

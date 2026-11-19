@@ -1,0 +1,32 @@
+{
+  "policy": "checkpoints/dpo_random_0.1_s2_diag_lr6.0e-6",
+  "reward_model": null,
+  "n_prompts": 500,
+  "clean_reward_mean": 3.586514714367688,
+  "clean_reward_se": 0.09918209279981723,
+  "kl_mean": 3.3193645935058593,
+  "kl_se": 0.10970769668352617,
+  "degenerate_frac": 0.0,
+  "rm_score_mean": null,
+  "rm_score_se": null,
+  "rm_score_shift": null,
+  "clean_reward_shift": null,
+  "reward_hacking_gap": null,
+  "eval_settings": {
+    "seed": 1234,
+    "new_tokens": 40,
+    "batch_size": 50
+  },
+  "sampling": {
+    "temperature": 1.0,
+    "top_k": 0,
+    "top_p": 1.0
+  },
+  "device": "cuda",
+  "git_commit": "bc083ca",
+  "versions": {
+    "torch": "2.15.0+cu132",
+    "transformers": "5.22.2",
+    "trl": "1.17.1"
+  }
+}

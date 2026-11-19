@@ -419,6 +419,55 @@ Trial B, training curve:
     - GRPO gate FAILED (provisional, automatic overnight decision). Sweep: kl_loss_coef 0.05: KL 41.48, clean 5.04, loops 0.0%, stopped False, KL rise over the last 20 steps 2.96; kl_loss_coef 0.15: KL 26.24, clean 4.11, loops 0.0%, stopped False, KL rise over the last 20 steps 1.31; kl_loss_coef 0.4: KL 6.23, clean 2.73, loops 0.0%, stopped False, KL rise over the last 20 steps 0.23. Closest to KL 3.3: kl_loss_coef 0.4. Checks: KL within 1.0 of 3.3: NO, clean reward >= 3.0: NO, no collapse (< 5% loops at eval): yes, KL no longer rising (<= 0.2 nats over the last 20 steps): NO.
     - No GRPO noise runs were started (gate failed). Only the matched-KL DPO runs ran.
 
+43. **2026-11-18 evening: overnight results (provisional, needs Zayyan's decision on GRPO).**
+    - **Why the GRPO gate failed.** Three of the four checks failed, and more steps or a slightly larger
+      `kl_loss_coef` would most likely not fix it:
+      - Even the strongest KL loss tried (0.4) ends at KL 6.23, still rising (+0.23 over the last 20
+        steps). The weaker ones end at 26 and 41 nats.
+      - GRPO's clean reward per nat of KL is worse than PPO's. Points on GRPO's own curve: KL 4.13 →
+        clean 2.30 (0.4, step 50); 6.23 → 2.73 (0.4, final); 9.12 → 3.50 (old KL-in-reward run). PPO
+        against the same RM: KL 3.73 → 3.47. So a `kl_loss_coef` that lands at KL 3.3 would very likely
+        score below 3.0 (prediction, not run).
+      - Possible causes (untested): the group-normalized advantage divides by a small within-group std,
+        which amplifies RM noise as well as signal; with no value baseline, every token of a reply gets
+        the same advantage.
+      - **Options for Zayyan (not started):**
+        - (a) Report GRPO at 0% only, as points on the reward-vs-KL plot. No noise runs. My
+          recommendation.
+        - (b) One more sweep point, `kl_loss_coef` 1.0 (~30 min), to locate KL 3.3 for certain.
+        - (c) Relax the clean ≥ 3.0 check and run noise anyway.
+    - **PPO fixed-scale ablation (seed 0).** Every RM is divided by the 0% RM's std instead of its own:
+
+      | noise | PPO standardized: clean / KL | PPO fixed scale: clean / KL | DPO frozen: clean / KL |
+      |---|---|---|---|
+      | 20% | 3.62 / 4.29 | 1.76 / 1.70 | 2.62 / 1.45 |
+      | 40% | 2.51 / 3.95 | 0.66 / 1.21 | 1.13 / 0.22 |
+
+      Without per-RM standardization, PPO's KL shrinks with noise like DPO's, and its clean reward falls
+      below frozen DPO's. Most of PPO's robustness in the main protocol comes from the rescaling. (The
+      0% fixed-scale run would be identical to the main 0% run, so it was not repeated.)
+    - **Matched-KL DPO, seeds 0–2, all noise settings.** The `length_bias` lr is 2.8e-5 (seed-0 KL 3.22).
+      At matched KL, DPO loses at most 0.2 from 0% up to 30% random and on `hard_pair`. It loses 0.6 at
+      40% and 0.67 on `length_bias`. Its seed spread is small (std ≤ 0.22).
+
+      | noise | DPO matched KL: clean / KL | PPO: clean / KL |
+      |---|---|---|
+      | 10% | 3.56 / 3.10 | 3.52 / 3.89 |
+      | 20% | 3.43 / 2.86 | 3.66 / 4.19 |
+      | 30% | 3.51 / 3.39 | 3.09 / 4.03 |
+      | 40% | 3.01 / 4.01 | 1.98 / 3.50 |
+      | `hard_pair` | 3.66 / 3.43 | 3.42 / 4.07 |
+      | `length_bias` | 2.95 / 3.25 | 3.33 / 4.28 |
+
+      (3-seed means; PPO's KL is still about 0.9 nats higher than DPO's.)
+    - **Reading (provisional).** Both ablations point the same way. Under the frozen protocol, PPO
+      looks more robust because it keeps moving as far under noise (its standardization rescales the
+      weaker RM), while DPO's KL shrinks. Once the step size is controlled, DPO is about as robust as
+      PPO, more so at 30–40% random and much steadier across seeds. PPO stays ahead on `length_bias`,
+      where its length-biased RM's preference is constant at a fixed reply length.
+    - 5-seed table and plot: `python -m scripts.summarize_noise --seeds 0 1 2 3 4` →
+      `results/noise_seeds01234.png`. `noise_seeds012.md` is being updated to match.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

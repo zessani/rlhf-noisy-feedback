@@ -1,0 +1,29 @@
+# GRPO kl_loss_coef sweep at 0% noise, seed 0 (KL as a separate k3 loss term): find the setting whose
+# final KL is near 3.3. configs/grpo.yaml with kl_loss_coef 1.0 and 150 steps; checkpoints at steps 50
+# and 100 are evaluated too. (The earlier sweep, with the KL in the reward, is in results/grpo_*_kl*/run_config.json.)
+tag: klloss1.0
+method: grpo
+noise_type: none
+noise_rate: 0.0
+seed: 0
+
+reward: rm
+
+grpo:
+  total_steps: 150              # GRPO iterations; same as PPO
+  prompts_per_step: 32          # P prompts per iteration ...
+  group_size: 8                 # ... times G replies each = 256 replies, as many as PPO's rollout
+  rollout_chunk_size: 32        # replies generated and scored at a time (sets peak memory; math unchanged)
+  ppo_epochs: 4                 # passes over each rollout batch (as PPO)
+  minibatch_size: 16            # replies per gradient step (as PPO)
+  learning_rate: 1.0e-5         # policy (as PPO)
+  clip_range: 0.2               # epsilon in the clipped loss (as PPO)
+  kl_loss_coef: 1.0             # weight of the KL loss term (k3 estimator, per token); not PPO's kl_coef.
+                                #   PROVISIONAL: set by the kl_loss_coef sweep at 0% noise (configs/grpo_sweep/)
+  standardize_reward: true      # reward = (score - mean) / std of the scorer on base replies (as PPO)
+  max_approx_kl: 0.04           # early stopping of the update epochs (as PPO)
+  max_grad_norm: 1.0            # gradient clipping
+  collapse_window: 10           # stop training if the mean share of looping replies over this many iterations
+  max_degenerate_frac: 0.2      #   is above this (null = never stop)
+  log_every: 10                 # print a progress line every this many iterations
+  save_every: 50                # save the policy every this many iterations

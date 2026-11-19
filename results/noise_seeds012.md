@@ -159,28 +159,44 @@ Reading:
 - **Most of PPO's robustness in the main protocol comes from the rescaling.**
 - One seed only.
 
-## GRPO: gate failed, no noise runs
+## GRPO: reported at 0% noise only (provisional)
 
-GRPO now puts the KL in a separate k3 loss term (`kl_loss_coef`), not in the reward. A sweep at 0%
-noise, seed 0, 150 steps, was run before any noise runs. The gate needed final KL within 1 nat of 3.3,
-clean reward at least 3.0, no collapse, and KL no longer rising.
+GRPO puts the KL in a separate k3 loss term (`kl_loss_coef`), not in the reward. A sweep at 0% noise,
+seed 0, 150 steps, was run first. The gate for noise runs was: final KL within 1 nat of 3.3, clean
+reward at least 3.0, no collapse, and KL no longer rising. It failed, and Zayyan decided (2026-11-19)
+to add one more sweep point (1.0) and then report GRPO at 0% only, with no noise runs.
 
-| kl_loss_coef | final KL | clean reward | KL rise over last 20 steps |
+| kl_loss_coef | final KL | clean reward | KL rise over the last 20 steps |
 |---|---|---|---|
 | 0.05 | 41.48 | 5.04 | 2.96 |
 | 0.15 | 26.24 | 4.11 | 1.31 |
 | 0.4 | 6.23 | 2.73 | 0.23 |
+| 1.0 | 1.82 | 1.45 | 0.12 |
 
-- No setting got near KL 3.3. Three of the four checks failed (KL, clean reward, KL still rising at
-  0.4). No loops at eval (0.0%) in any of them.
-- Reward per KL is worse than PPO's. Points on GRPO's curve: KL 4.13 gives clean 2.30 (0.4, step 50);
-  6.23 gives 2.73 (0.4, final); 9.12 gives 3.50 (older run with KL in the reward). PPO against the same
-  RM: KL 3.73 gives 3.47.
-- A `kl_loss_coef` that lands at KL 3.3 would likely score below 3.0. That is a prediction, not a run.
-- **No GRPO noise runs were made.** GRPO is not in the main table.
-- Next step is Zayyan's decision. Options: (a) report GRPO at 0% only, as points on the reward-vs-KL
-  plot (recommended); (b) one more sweep point, `kl_loss_coef` 1.0; (c) relax the clean ≥ 3.0 check and
-  run noise anyway.
+See `figures/fig4_reward_vs_kl_zero_noise.png`.
+
+- **The sweep brackets the target, so KL 3.3 is reachable.** It needs a `kl_loss_coef` between 0.4
+  (KL 6.2) and 1.0 (KL 1.8).
+- **The reward there is too low.** The two runs on either side score 1.45 and 2.73, and the 0.4 run at
+  step 50 (KL 4.13) scores 2.30. DPO and PPO against the same RM score 3.18–4.08 at KL 2.2–4.7. A run
+  at KL 3.3 would land near 2, below the 3.0 gate. That is interpolated, not run.
+- **No GRPO noise runs were made.** GRPO is not in the noise tables or figures 1–3.
+
+Why GRPO could not hold the KL target with good reward (likely explanation, not tested separately):
+- **KL control is all-or-nothing.** A weak KL loss (0.05, 0.15) never stops the drift: KL is still
+  rising at step 150 (26 and 41 nats). A KL loss strong enough to stop it (1.0) also stops learning.
+  KL levels off at 1.8, and the clean reward stays at 1.45.
+- **The reward signal never weakens.** GRPO divides each group's 8 rewards by their own std, so the
+  advantages always have size about 1. That holds even when the replies in a group differ very little.
+  - The KL loss is small next to them. At 0.4 and step 150 it adds 0.4 × 0.14 ≈ 0.06 per token.
+  - The balance between the two terms then hinges on the coefficient, which makes the KL very
+    sensitive to it (6.2 at 0.4, 1.8 at 1.0).
+  - In PPO the KL penalty is part of the reward, in the same units as the score. Once more KL no
+    longer buys more score, the advantage of moving further goes to zero, and the KL levels off
+    (3.2–3.8 between steps 50 and 100).
+- **GRPO spends KL less efficiently.** There is no value head, so every token of a reply gets the same
+  advantage, and tokens that don't affect the score drift too. At KL 6.5 GRPO's mean RM score in
+  training is 5.6. PPO reaches 6.2 at KL 3.6.
 
 ## Why β is 0.005 (and kl_coef 0.3)
 
@@ -215,8 +231,8 @@ The rule is matched KL at 0% noise (decision 25, accepted by Zayyan on 2026-11-1
     2.85–5.21).
   - PPO's KL is about 0.9 nats above DPO's even at matched settings.
   - So "matched" is approximate, and part of any gap may be a leftover KL difference.
-- **GRPO (checked, gate failed).** One 0% run plus a 3-point `kl_loss_coef` sweep, all seed 0. No noise
-  runs, so GRPO is not compared under noise.
+- **GRPO (0% only).** A 4-point `kl_loss_coef` sweep plus the earlier KL-in-reward runs, all seed 0.
+  There are no noise runs, so GRPO is not compared under noise.
 - **Seeds.** Random 0%, 30% and 40% have 5 seeds. All other settings, the matched-KL protocol and
   the fixed-scale ablation have 3 seeds or fewer. PPO's spread at 30–40% random is still large (std
   0.55 and 0.64), and the 40% mean includes one collapsed run.

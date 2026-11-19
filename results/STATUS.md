@@ -468,6 +468,20 @@ Trial B, training curve:
     - 5-seed table and plot: `python -m scripts.summarize_noise --seeds 0 1 2 3 4` →
       `results/noise_seeds01234.png`. `noise_seeds012.md` is being updated to match.
 
+44. **2026-11-19: GRPO reported at 0% only; final figures (provisional).**
+    - **Zayyan's decision:** one more GRPO sweep point (`kl_loss_coef` 1.0), then report GRPO at 0%
+      noise only, as points on the reward-vs-KL plot. No GRPO noise runs.
+    - **`kl_loss_coef` 1.0** (seed 0, 150 steps): final KL 1.82, clean reward 1.45, KL levelled off
+      (+0.12 over the last 20 steps).
+      - The sweep now brackets KL 3.3: 0.4 ends at 6.2, 1.0 at 1.8.
+      - The reward on either side (1.45 and 2.73, and 2.30 at KL 4.1) is well below DPO and PPO at
+        similar KL (3.18–4.08 at KL 2.2–4.7). This confirms decision 43's prediction.
+      - The likely explanation is in `results/noise_seeds012.md`, GRPO section.
+    - **Final figures:** `python -m analysis.plots` → `results/figures/fig1–5_*.png`, captions in
+      `results/figures/captions.md`.
+      - Reviewed by a subagent. Applied: fail on missing runs instead of crashing or dropping them;
+        split the long functions; softer caption claims.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

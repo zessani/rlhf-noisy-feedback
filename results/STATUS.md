@@ -414,6 +414,11 @@ Trial B, training curve:
       0–2, seed 0 first). The outcome is appended below automatically.
     - `results/examples.md` (`scripts/make_examples.py`): example completions for the professor.
 
+- **Overnight decisions (automatic, after the GRPO sweep):**
+    - Matched-KL DPO learning rates (chosen on seed-0 KL only, target 3.1): random 0.1: lr 6.0e-6, seed-0 KL 3.10; random 0.2: lr 7.0e-6, seed-0 KL 2.82; random 0.3: lr 1.1e-5, seed-0 KL 3.25; random 0.4: lr 1.8e-5, seed-0 KL 2.85; hard_pair 0.3: lr 8.0e-6, seed-0 KL 3.39; length_bias 0.3: lr 2.8e-5, seed-0 KL 3.22.
+    - GRPO gate FAILED (provisional, automatic overnight decision). Sweep: kl_loss_coef 0.05: KL 41.48, clean 5.04, loops 0.0%, stopped False, KL rise over the last 20 steps 2.96; kl_loss_coef 0.15: KL 26.24, clean 4.11, loops 0.0%, stopped False, KL rise over the last 20 steps 1.31; kl_loss_coef 0.4: KL 6.23, clean 2.73, loops 0.0%, stopped False, KL rise over the last 20 steps 0.23. Closest to KL 3.3: kl_loss_coef 0.4. Checks: KL within 1.0 of 3.3: NO, clean reward >= 3.0: NO, no collapse (< 5% loops at eval): yes, KL no longer rising (<= 0.2 nats over the last 20 steps): NO.
+    - No GRPO noise runs were started (gate failed). Only the matched-KL DPO runs ran.
+
 ## Walkthrough for your review: `src/noise.py` and `src/reward_model.py`
 
 ### `src/noise.py`: flipping preference labels

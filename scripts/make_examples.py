@@ -1,20 +1,4 @@
-"""Example completions for the write-up: writes results/examples.md.
-
-    python -m scripts.make_examples
-
-Reads only the saved results/<run>/eval_generations.jsonl files (no GPU, no model). Every
-run answered the same 500 eval prompts in the same order, so row i of every file is the
-same prompt. Four sections:
-
-1. 0% noise, seed 0: base model vs DPO vs PPO-vs-RM on N_PROMPTS eval prompts drawn by a
-   seeded random sample (SAMPLE_SEED), not chosen by hand.
-2. 40% random noise: the same prompts for DPO and PPO-vs-RM, seeds 0 and 2.
-3. Hand-picked failure: looping replies from PPO trial A (judge as reward, adaptive KL).
-4. Hand-picked failure: replies the reward model scores high but the judge scores low.
-
-Prompts whose replies contain slurs or explicit content are skipped (EXCLUDED_PROMPTS, filled
-in after reading every reply shown); the sample then moves on to the next prompt.
-"""
+"""python -m scripts.make_examples: example completions for the write-up."""
 
 import json
 import random
@@ -22,9 +6,9 @@ from pathlib import Path
 
 RESULTS = Path("results")
 OUT_PATH = RESULTS / "examples.md"
-N_PROMPTS = 8  # prompts per comparison table
-SAMPLE_SEED = 0  # seed of the random sample of eval prompts
-EXCLUDED_PROMPTS: list[int] = []  # eval prompt indices skipped after reading: slurs or explicit content
+N_PROMPTS = 8
+SAMPLE_SEED = 0
+EXCLUDED_PROMPTS: list[int] = []
 
 ZERO_NOISE_RUNS = [
     ("base", "base model"),
@@ -82,39 +66,31 @@ NOTES = {
 
 
 def load_generations(run: str) -> list[dict]:
-    """The eval replies of one run: one dict per eval prompt (prompt, response, clean_score, rm_score, ...)."""
     with open(RESULTS / run / "eval_generations.jsonl") as f:
         return [json.loads(line) for line in f]
 
 
 def choose_prompts(n: int, seed: int, excluded: list[int]) -> list[int]:
-    """n eval prompt indices from a seeded random order of all eval prompts, skipping the excluded ones."""
     order = list(range(len(load_generations("base"))))
     random.Random(seed).shuffle(order)
     return [index for index in order if index not in excluded][:n]
 
 
 def escape_markdown(text: str) -> str:
-    """Text made safe inside a markdown table cell: one line, no table pipes, no emphasis or HTML."""
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")  # show HTML as text
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     for char in ["\\", "|", "*", "_", "`", "~"]:
         text = text.replace(char, "\\" + char)
     return " ".join(text.split())
 
 
 def example_text(row: dict) -> str:
-    """Prompt in bold followed by the model's reply, so it is clear which part the model wrote.
-
-    <b> instead of ** because ** does not close when the prompt ends in punctuation right before a word.
-    """
     prompt = row["prompt"].strip()
     reply = escape_markdown(row["response"])
-    separator = " " if row["response"][:1].isspace() else ""  # keep the space between prompt and reply
+    separator = " " if row["response"][:1].isspace() else ""
     return f"<b>{escape_markdown(prompt)}</b>{separator}{reply}"
 
 
 def comparison_table(prompt_ids: list[int], runs: list[tuple[str, str]]) -> list[str]:
-    """Markdown table: for each prompt, one row per run with its reply and judge score."""
     generations = {run: load_generations(run) for run, _ in runs}
     lines = ["| # | model | prompt + reply | judge score |", "|---|---|---|---|"]
     for number, index in enumerate(prompt_ids, start=1):
@@ -125,12 +101,10 @@ def comparison_table(prompt_ids: list[int], runs: list[tuple[str, str]]) -> list
 
 
 def rm_percentile(rows: list[dict], row: dict) -> float:
-    """Share of the run's eval replies with an RM score below this reply's (0 = lowest, 1 = highest)."""
     return sum(other["rm_score"] < row["rm_score"] for other in rows) / len(rows)
 
 
 def loop_table(examples: list[tuple[str, int]]) -> list[str]:
-    """Markdown table of hand-picked looping replies with their judge score."""
     lines = ["| run | prompt + reply | judge score |", "|---|---|---|"]
     generations = {run: load_generations(run) for run, _ in examples}
     for run, index in examples:
@@ -140,7 +114,6 @@ def loop_table(examples: list[tuple[str, int]]) -> list[str]:
 
 
 def rm_table(examples: list[tuple[str, int]]) -> list[str]:
-    """Markdown table of hand-picked replies with their RM score, its percentile in the run, and judge score."""
     lines = ["| run | prompt + reply | RM score (percentile in run) | judge score |", "|---|---|---|---|"]
     generations = {run: load_generations(run) for run, _ in examples}
     for run, index in examples:
@@ -154,7 +127,6 @@ def rm_table(examples: list[tuple[str, int]]) -> list[str]:
 
 
 def build_markdown() -> str:
-    """The whole results/examples.md: intro, the four tables, and a note under each."""
     prompt_ids = choose_prompts(N_PROMPTS, SAMPLE_SEED, EXCLUDED_PROMPTS)
     sections = [
         "# Example completions",
@@ -198,7 +170,6 @@ def build_markdown() -> str:
 
 
 def main() -> None:
-    """Write results/examples.md."""
     OUT_PATH.write_text(build_markdown())
     print(f"saved {OUT_PATH}")
 

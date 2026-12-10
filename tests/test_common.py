@@ -1,5 +1,3 @@
-"""Unit tests for src/common.py: the GPU memory cap (CUDA calls faked, runs on CPU) and the finished-run check."""
-
 import json
 
 import pytest
@@ -9,7 +7,6 @@ from src.common import GB, already_finished, configure_gpu_memory
 
 
 def fake_cuda(monkeypatch: pytest.MonkeyPatch, free_gb: float, total_gb: float) -> list[float]:
-    """Pretend a GPU with free_gb of total_gb is free. Returns the list that collects the fractions set."""
     fractions = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (free_gb * GB, total_gb * GB))

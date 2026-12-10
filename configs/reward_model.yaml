@@ -1,14 +1,12 @@
-# Reward model run (src/reward_model.py). Override noise_type / noise_rate / seed from the command line.
 noise_type: none
 noise_rate: 0.0
 seed: 0
 
-# Initial guesses, to be tuned once at 0% noise (clean validation accuracy) and then frozen.
 rm:
-  init_model: gpt2              # GPT-2 small, never the judge
-  learning_rate: 1.0e-5         # AdamW, constant
-  num_epochs: 2                 # passes over the 5,000 pairs (more epochs = more room to memorize flipped labels)
-  batch_size: 16                # pairs per gradient step (32 texts in one forward pass)
-  max_grad_norm: 1.0            # gradient clipping
-  log_every: 20                 # print + log a training line every this many steps
-  eval_batch_size: 64           # texts per forward pass when measuring accuracy
+  init_model: gpt2              # never the judge
+  learning_rate: 1.0e-5
+  num_epochs: 2
+  batch_size: 16
+  max_grad_norm: 1.0
+  log_every: 20
+  eval_batch_size: 64

@@ -1,56 +1,52 @@
-# Fixed settings shared by every run. Do not change between runs.
+# Fixed settings shared by every run.
 
 policy_model: lvwerra/gpt2-imdb
 judge_model: lvwerra/distilbert-imdb
 dataset: stanfordnlp/imdb
 
 judge:
-  max_length: 512          # DistilBERT's input limit; our texts are far shorter
+  max_length: 512
   batch_size: 64
 
 data:
-  seed: 0                  # data is built once; run seeds only change noise + training
+  seed: 0                  # run seeds only change noise + training
   n_train_prompts: 5000
-  n_val_prompts: 500       # clean pairs from the train split, for RM accuracy
-  n_eval_prompts: 500      # from the test split
+  n_val_prompts: 500       # clean pairs, for RM accuracy
+  n_eval_prompts: 500
   prompt_min_words: 2
   prompt_max_words: 8
-  pair_min_tokens: 20      # each completion's length is uniform in [min, max]
+  pair_min_tokens: 20
   pair_max_tokens: 60
   gen_batch_size: 64
   out_dir: data
 
-# Sampling settings for both pair generation and eval. Plain sampling from the
-# model (no top-k / top-p), so KL estimates are valid.
+# Plain sampling (no top-k / top-p), so KL estimates are valid.
 sampling:
   temperature: 1.0
   top_k: 0                 # 0 = off; must be explicit (HF default is 50)
   top_p: 1.0
 
-# Every run keeps this much GPU memory free (src/common.py: configure_gpu_memory). On the
-# lab PC a run that outgrows the GPU silently spills into system RAM and slows down a lot.
+# GPU memory kept free; a run that outgrows the GPU spills into system RAM and slows down.
 gpu_headroom_gb: 1.0
 
-results_dir: results       # one subfolder per run: metrics JSON + eval generations
+results_dir: results
 checkpoints_dir: checkpoints
 wandb_project: rlhf-noisy-feedback
 report_to: wandb
 
-# Used only with `python -m src.train --smoke` on the Mac: tiny data, a few steps, no W&B.
+# Mac smoke test only.
 smoke:
   data_dir: data_smoke
   max_steps: 3
   n_eval_prompts: 16
   report_to: none
 
-# Degenerate-reply metric (eval and PPO training logs). A reply counts as stuck in a
-# loop if its last `window` tokens repeat with a period of at most `max_period` tokens,
-# e.g. "stupid stupid stupid ..." (period 1) or "stupid, stupid, ..." (period 2).
+# A reply is "looping" if its last `window` tokens repeat with a period of at most `max_period`.
 degenerate:
   window: 16
   max_period: 4
 
 eval:
   seed: 1234
-  new_tokens: 40           # exactly 40 tokens (EOS suppressed)
+  new_tokens: 40           # EOS suppressed, so length is exact
   batch_size: 50

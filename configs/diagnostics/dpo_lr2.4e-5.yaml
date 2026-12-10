@@ -1,23 +1,17 @@
-# MATCHED-KL PROTOCOL for DPO (the second protocol; the main one keeps the settings frozen at 0%):
-# configs/dpo.yaml (beta 0.005, 2 epochs) with a higher learning rate, so that DPO's KL under label
-# noise comes back near its 0%-noise value (3.1). For each noise setting, the learning rate whose
-# seed-0 KL is closest to 3.1 is chosen (KL only, never clean reward), then run for seeds 0-2.
-# Run with --noise_type / --noise_rate and --seed.
+# Matched-KL DPO diagnostic: higher lr so KL under noise returns near its 0%-noise value (3.1).
 tag: diag_lr2.4e-5
 method: dpo
 noise_type: random
 noise_rate: 0.3
 seed: 0
 
-# lr / epochs / batch: initial guesses, kept fixed. beta (PROVISIONAL, results/frontier.md): 0.005, the
-# setting with DPO's highest KL (3.1), matched by PPO's kl_coef 0.3. Same for every noise setting.
 dpo:
-  beta: 0.005                   # KL strength: higher = stay closer to the reference model
+  beta: 0.005                   # higher = stay closer to the reference model
   learning_rate: 2.4e-5
   num_train_epochs: 2
   per_device_train_batch_size: 16
   gradient_accumulation_steps: 4   # effective batch = 64 pairs
-  warmup_steps: 0.1             # a float in [0, 1) means a fraction of total steps (transformers 5)
+  warmup_steps: 0.1             # a float in [0, 1) is a fraction of total steps
   lr_scheduler_type: cosine
-  max_length: 128               # prompt (<= ~20 tokens) + reply (<= 60 tokens) always fits
+  max_length: 128
   logging_steps: 5

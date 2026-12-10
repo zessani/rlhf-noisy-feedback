@@ -1,11 +1,4 @@
-"""Reward-vs-KL frontier of PPO (kl_coef sweep) and DPO (beta sweep), seed 0, 0% noise.
-
-    python -m scripts.plot_frontier
-
-Reads the eval results of the frontier runs (configs/frontier/) and of their PPO
-checkpoints at steps 50 and 100, prints a markdown table, and saves results/frontier.png:
-clean reward against KL from the base model, one point per setting at the end of training.
-"""
+"""python -m scripts.plot_frontier: reward-vs-KL frontier of PPO and DPO."""
 
 import json
 from pathlib import Path
@@ -23,7 +16,6 @@ CHECKPOINT_STEPS = (50, 100)  # PPO checkpoints evaluated with scripts/eval_chec
 
 
 def load_metrics(run_dir: Path) -> dict | None:
-    """eval_metrics.json of a results folder, or None if the run has not finished."""
     path = run_dir / "eval_metrics.json"
     if not path.exists():
         return None
@@ -32,23 +24,16 @@ def load_metrics(run_dir: Path) -> dict | None:
 
 
 def load_run_config(run_dir: Path) -> dict:
-    """The run section of a results folder's run_config.json."""
     with open(run_dir / "run_config.json") as f:
         return json.load(f)["run"]
 
 
 def last_logged_step(run_dir: Path) -> int:
-    """The last training step in a PPO run's train_log.json (below total_steps if it stopped early)."""
     with open(run_dir / "train_log.json") as f:
         return json.load(f)[-1]["step"]
 
 
 def ppo_points() -> list[dict]:
-    """One row per (kl_coef, step) of the PPO frontier runs.
-
-    The run's own eval is its last step ("final": True); checkpoint evals at steps 50
-    and 100 are in results/<run>_step_XXXX.
-    """
     rows = []
     for run_dir in sorted(RESULTS.glob("ppo_judge_s0_std_kl*")):
         if "_step_" in run_dir.name or load_metrics(run_dir) is None:
@@ -64,7 +49,6 @@ def ppo_points() -> list[dict]:
 
 
 def dpo_points() -> list[dict]:
-    """One row per beta of the DPO frontier runs (the beta 0.1 run is the original dpo_none_0.0_s0, renamed)."""
     rows = []
     for run_dir in sorted(RESULTS.glob("dpo_none_0.0_s0_beta*")):
         metrics = load_metrics(run_dir)
@@ -74,7 +58,6 @@ def dpo_points() -> list[dict]:
 
 
 def print_table(ppo_rows: list[dict], dpo_rows: list[dict]) -> None:
-    """Print the frontier as a markdown table."""
     print("| method | setting | step | clean reward | KL from base | degenerate |")
     print("|---|---|---|---|---|---|")
     for row in ppo_rows:
@@ -90,10 +73,6 @@ def print_table(ppo_rows: list[dict], dpo_rows: list[dict]) -> None:
 
 
 def plot_method(ax: plt.Axes, rows: list[dict], color: str, label: str, setting_name: str, ends_only: bool) -> None:
-    """Draw one method's frontier: points with SE bars, joined in order of KL, labeled with their setting.
-
-    ends_only labels just the first and last point (for a method whose points sit close together).
-    """
     rows = sorted(rows, key=lambda row: row["kl_mean"])
     kl = [row["kl_mean"] for row in rows]
     reward = [row["clean_reward_mean"] for row in rows]
@@ -122,7 +101,6 @@ def plot_method(ax: plt.Axes, rows: list[dict], color: str, label: str, setting_
 
 
 def main() -> None:
-    """Print the table and save results/frontier.png."""
     ppo_rows = ppo_points()
     dpo_rows = dpo_points()
     print_table(ppo_rows, dpo_rows)

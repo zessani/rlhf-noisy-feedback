@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Evaluate saved training checkpoints on the 500 fixed eval prompts, one at a time, for
-# reward-vs-KL curves. Each checkpoint gets results/<run>_<step dir>/ (e.g. results/ppo_judge_s0_step_0050/).
-# Checkpoints that already have results are skipped. Paths are relative to the repo root.
-# This script does not commit; run it through scripts/run_queue.sh to commit + push the results.
+# Evaluate checkpoints for reward-vs-KL curves; results go to results/<run>_<step dir>/. Skips done ones.
+# Does not commit; run it through scripts/run_queue.sh to push results.
 #
 #   bash scripts/eval_checkpoints.sh checkpoints/ppo_judge_s0/step_0050 checkpoints/ppo_judge_s0/step_0100
 

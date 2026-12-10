@@ -1,26 +1,4 @@
-"""Single training entry point: train one policy, then evaluate it on the fixed eval prompts.
-
-Usage:
-    python -m src.train --method dpo                       # full run (lab PC), configs/dpo.yaml
-    python -m src.train --method dpo --seed 1              # override seed / noise from the sweep
-    python -m src.train --method dpo --noise_type random --noise_rate 0.1   # DPO on noisy labels (src/noise.py)
-    python -m src.train --method dpo --smoke               # Mac smoke test: tiny data, few steps, no W&B
-    python -m src.train --method ppo                       # PPO with the judge as reward, configs/ppo.yaml
-    python -m src.train --method ppo --force               # rerun from scratch even if results exist
-    python -m src.train --method ppo --reward rm --noise_type random --noise_rate 0.1
-                                                           # PPO against the RM trained on those noisy pairs
-    python -m src.train --method grpo                      # GRPO against the RM, configs/grpo.yaml
-
-A run whose results/<run_name>/eval_metrics.json exists is skipped. A PPO run that
-stopped early resumes from its newest checkpoints/<run_name>/step_XXXX.
-
-Outputs:
-    checkpoints/<run_name>/            trained policy (not in git)
-    results/<run_name>/run_config.json the exact configs used
-    results/<run_name>/train_log.json  training curve (also on W&B)
-    results/<run_name>/noise_stats.json DPO: the measured flip rate of the training labels
-    results/<run_name>/eval_metrics.json, eval_generations.jsonl
-"""
+"""python -m src.train --method {ppo,grpo,dpo} [--seed N] [--noise_type T --noise_rate P] [--smoke]"""
 
 import argparse
 import os
@@ -52,12 +30,6 @@ METHODS = ["dpo", "ppo", "grpo"]
 
 
 def make_run_name(run_cfg: dict, smoke: bool) -> str:
-    """Unique, readable name for a run, e.g. dpo_random_0.1_s0 (prefixed smoke_ for smoke tests).
-
-    PPO with the judge as reward uses no preference labels, so its name has no
-    noise part: ppo_judge_s0. An optional `tag` in the run config is appended
-    (tuning trials: ppo_judge_s0_trial_a).
-    """
     if run_cfg.get("reward") == "judge":
         name = f"{run_cfg['method']}_judge_s{run_cfg['seed']}"
     else:
@@ -68,11 +40,6 @@ def make_run_name(run_cfg: dict, smoke: bool) -> str:
 
 
 def pairs_to_preference_rows(pairs: list[dict]) -> list[dict]:
-    """Turn our pair records into TRL's preference format.
-
-    Input: pair dicts with response_a/response_b and a "chosen" label ("a" or "b").
-    Output: dicts with "prompt", "chosen" and "rejected" text, one per pair.
-    """
     rows = []
     for pair in pairs:
         if pair["chosen"] == "a":
@@ -84,13 +51,6 @@ def pairs_to_preference_rows(pairs: list[dict]) -> list[dict]:
 
 
 def strip_trailing_eos(example: dict, eos_id: int) -> dict:
-    """Remove the EOS token TRL appends to every chosen / rejected reply.
-
-    Our replies are cut at a random length mid-text and eval never emits EOS,
-    so training DPO on a final EOS would teach the model to stop where it
-    should not, and would let DPO gain margin through EOS probabilities alone.
-    Input / output: one tokenized example with chosen_ids and rejected_ids.
-    """
     for key in ("chosen_ids", "rejected_ids"):
         if example[key] and example[key][-1] == eos_id:
             example[key] = example[key][:-1]
@@ -98,7 +58,6 @@ def strip_trailing_eos(example: dict, eos_id: int) -> dict:
 
 
 def check_no_trailing_eos(dataset: Dataset, eos_id: int) -> None:
-    """Raise if any tokenized reply still ends in EOS (guards against TRL changing where EOS is added)."""
     for key in ("chosen_ids", "rejected_ids"):
         for ids in dataset[key]:
             if ids[-1] == eos_id:
@@ -106,7 +65,6 @@ def check_no_trailing_eos(dataset: Dataset, eos_id: int) -> None:
 
 
 def build_dpo_config(run_cfg: dict, base_cfg: dict, ckpt_dir: Path, run_name: str, smoke: bool) -> DPOConfig:
-    """DPOConfig from configs/dpo.yaml plus run-level settings (seed, precision, logging)."""
     report_to = base_cfg["smoke"]["report_to"] if smoke else base_cfg["report_to"]
     max_steps = base_cfg["smoke"]["max_steps"] if smoke else -1  # -1 = use num_train_epochs
     return DPOConfig(
@@ -116,7 +74,7 @@ def build_dpo_config(run_cfg: dict, base_cfg: dict, ckpt_dir: Path, run_name: st
         bf16=torch.cuda.is_available(),  # bf16 on the RTX 5060; fp32 on the Mac
         report_to=report_to,
         max_steps=max_steps,
-        save_strategy="no",  # we save the final model ourselves
+        save_strategy="no",
         # Must stay False: precomputing would score the dataset before we strip EOS.
         precompute_ref_log_probs=False,
         **run_cfg["dpo"],
@@ -124,13 +82,9 @@ def build_dpo_config(run_cfg: dict, base_cfg: dict, ckpt_dir: Path, run_name: st
 
 
 def train_dpo(run_cfg: dict, base_cfg: dict, pairs: list[dict], ckpt_dir: Path, run_name: str, smoke: bool) -> list:
-    """Train the policy with TRL's DPOTrainer and save it to ckpt_dir.
-
-    Inputs: configs and the (possibly noisy) pairs. Output: the trainer's log history.
-    """
     tok = load_policy_tokenizer(base_cfg["policy_model"])
     policy = AutoModelForCausalLM.from_pretrained(base_cfg["policy_model"])
-    ref = AutoModelForCausalLM.from_pretrained(base_cfg["policy_model"])  # frozen pi_ref
+    ref = AutoModelForCausalLM.from_pretrained(base_cfg["policy_model"])
 
     trainer = DPOTrainer(
         model=policy,
@@ -148,13 +102,11 @@ def train_dpo(run_cfg: dict, base_cfg: dict, pairs: list[dict], ckpt_dir: Path, 
 
 
 def save_run_files(out_dir: Path, run_cfg: dict, base_cfg: dict, log_history: list) -> None:
-    """Write run_config.json and train_log.json into out_dir."""
     save_json(out_dir / "run_config.json", {"run": run_cfg, "base": base_cfg})
     save_json(out_dir / "train_log.json", log_history)
 
 
 def log_eval_to_wandb(metrics: dict) -> None:
-    """Add the final eval numbers to the W&B run that training opened, then close it."""
     if wandb.run is None:
         return
     keys = [
@@ -173,7 +125,6 @@ def log_eval_to_wandb(metrics: dict) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    """Command-line flags. Noise and seed flags override the run config (used by the sweep)."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--method", required=True, choices=METHODS)
     parser.add_argument("--config", help="run config (default: configs/<method>.yaml)")
@@ -192,11 +143,6 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    """Train one run end to end: load pairs, train, save, evaluate, write results.
-
-    A run that already has results is skipped, and a PPO run that crashed resumes
-    from its newest checkpoint; --force starts over instead.
-    """
     args = parse_args()
     base_cfg = load_config(args.base_config)
     run_cfg = load_config(args.config or f"configs/{args.method}.yaml")
@@ -210,10 +156,10 @@ def main() -> None:
     data_dir = Path(base_cfg["smoke"]["data_dir"] if args.smoke else base_cfg["data"]["out_dir"])
     ckpt_dir = Path(base_cfg["checkpoints_dir"]) / run_name
     results_dir = Path(base_cfg["results_dir"]) / run_name
-    if not args.force and not args.smoke and already_finished(results_dir, run_cfg):  # smoke tests always rerun
+    if not args.force and not args.smoke and already_finished(results_dir, run_cfg):
         print(f"{run_name} already has results in {results_dir}: skipping (use --force to rerun)")
         return
-    start_over = args.force or args.smoke  # smoke tests never resume from an old smoke run
+    start_over = args.force or args.smoke
     if start_over and ckpt_dir.exists():
         shutil.rmtree(ckpt_dir)
     configure_gpu_memory(base_cfg["gpu_headroom_gb"])

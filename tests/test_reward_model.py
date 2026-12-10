@@ -1,5 +1,3 @@
-"""Unit tests for src/reward_model.py: the Bradley-Terry loss by hand, and the RM's tokenization on a tiny GPT-2."""
-
 import math
 from pathlib import Path
 
@@ -50,7 +48,6 @@ def test_pair_texts_follow_the_label():
 
 @pytest.fixture(scope="module")
 def tiny_rm():
-    """A tiny random GPT-2 classifier with the real GPT-2 vocabulary, set up like init_reward_model."""
     tok = load_rm_tokenizer(TOKENIZER)
     torch.manual_seed(0)
     config = GPT2Config(n_positions=64, n_embd=8, n_layer=2, n_head=2, num_labels=1, pad_token_id=tok.pad_token_id)

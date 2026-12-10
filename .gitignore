@@ -13,3 +13,6 @@ results/smoke*/
 
 # console logs of scripts/run_queue.sh
 logs/
+
+# Claude Code instructions (local only)
+CLAUDE.md

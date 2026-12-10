@@ -1,5 +1,3 @@
-"""Unit tests for the small data-format helpers in src/train.py."""
-
 import pytest
 from datasets import Dataset
 
@@ -53,7 +51,7 @@ def test_make_run_name_appends_tag():
 
 def test_check_no_trailing_eos_raises_on_eos():
     clean = Dataset.from_list([{"chosen_ids": [1, 2], "rejected_ids": [3]}])
-    check_no_trailing_eos(clean, EOS)  # no error
+    check_no_trailing_eos(clean, EOS)
     dirty = Dataset.from_list([{"chosen_ids": [1, EOS], "rejected_ids": [3]}])
     with pytest.raises(ValueError):
         check_no_trailing_eos(dirty, EOS)

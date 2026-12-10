@@ -1,5 +1,3 @@
-"""Unit tests for the GRPO pieces in src/grpo.py, on tiny inputs worked out by hand."""
-
 import math
 
 import pytest
@@ -53,7 +51,6 @@ def test_k3_kl_mean_estimates_the_kl():
 
 
 def tiny_policy(eos_id: int) -> GPT2LMHeadModel:
-    """A tiny random GPT-2 on CPU, in eval mode like the real runs."""
     torch.manual_seed(0)
     config = GPT2Config(vocab_size=20, n_positions=16, n_embd=8, n_layer=2, n_head=2, eos_token_id=eos_id)
     return GPT2LMHeadModel(config).eval()

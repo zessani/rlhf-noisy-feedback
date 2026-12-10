@@ -1,5 +1,3 @@
-"""Unit tests for the PPO math in src/ppo.py, on tiny inputs worked out by hand."""
-
 import math
 import random
 
@@ -171,7 +169,6 @@ def test_approx_kl_to_old_hand_checked():
 
 
 def test_score_rollout_chunks_match_one_pass():
-    # Chunking is for memory only: chunk_size 1 must give the same numbers as one pass over all rows.
     torch.manual_seed(0)
     eos_id = 19
     config = GPT2Config(vocab_size=20, n_positions=16, n_embd=8, n_layer=2, n_head=2, eos_token_id=eos_id)
@@ -192,7 +189,6 @@ def test_score_rollout_chunks_match_one_pass():
 
 
 def make_tiny_rollout(policy, value_head, eos_id):
-    """A two-reply rollout on a tiny GPT-2, with logp_old from the current weights and fixed advantages."""
     samples = [([3, 4], [5, 6, 7]), ([1, 2], [9, 8, 7])]
     input_ids, attention_mask = right_pad([p + r for p, r in samples], eos_id, CPU)
     positions = response_positions([len(p) for p, _ in samples], n_tokens=3, device=CPU)
@@ -284,15 +280,11 @@ def test_standardize_scores_hand_checked():
 
 
 class FakeTokenizer:
-    """Decodes a reply of token ids to its letters: token 0 = "a", 1 = "b", ..."""
-
     def decode(self, ids: list[int]) -> str:
         return "".join(chr(ord("a") + i) for i in ids)
 
 
 class FakeScorer:
-    """Scores a text by its length, so the expected scores are easy to work out."""
-
     def score(self, texts: list[str], batch_size: int) -> list[float]:
         return [float(len(text)) for text in texts]
 

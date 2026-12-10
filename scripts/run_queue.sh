@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Lab PC: run jobs one after another (never two GPU jobs at once). After each job that
-# succeeds, commit and push whatever it wrote to results/, so finished runs are saved
-# even if a later job crashes. Stops at the first job that fails.
+# Lab PC: run jobs one after another. After each successful job, commit and push results/.
+# Stops at the first failure.
 #
 #   tmux new -s lab
 #   bash scripts/run_queue.sh \
 #       "python -m src.train --method ppo --config configs/ppo_trials/trial_c.yaml" \
 #       "python -m src.train --method dpo --seed 1"
 #
-# Rerunning the same queue after a crash is safe: src/train.py skips runs that already
-# have results and resumes a PPO run from its newest checkpoint.
-# Console output of each job: logs/<time>_<job number>.log. One line per job: logs/queue.txt.
+# Rerunning after a crash is safe: finished runs are skipped, PPO resumes from its checkpoint.
+# Logs: logs/<time>_<job number>.log, one summary line per job in logs/queue.txt.
 
 set -uo pipefail
 

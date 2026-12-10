@@ -1,5 +1,3 @@
-"""Unit tests for src/noise.py on small hand-made pairs."""
-
 import math
 import random
 
@@ -9,7 +7,6 @@ from src.noise import apply_noise, find_temperature, longer_reply_rejected, mean
 
 
 def make_pairs(n: int, seed: int = 0) -> list[dict]:
-    """n fake pairs with random judge scores and lengths; the higher score is chosen, like data/."""
     rng = random.Random(seed)
     pairs = []
     for _ in range(n):
@@ -30,7 +27,6 @@ def make_pairs(n: int, seed: int = 0) -> list[dict]:
 
 
 def n_changed(clean: list[dict], noisy: list[dict]) -> int:
-    """How many labels differ between the clean and the noisy pairs."""
     return sum(c["chosen"] != n["chosen"] for c, n in zip(clean, noisy, strict=True))
 
 
@@ -47,7 +43,6 @@ def test_random_flips_exact_count_and_marks_them():
     noisy, stats = apply_noise(pairs, "random", 0.1, seed=0)
     assert n_changed(pairs, noisy) == 20
     assert stats["measured_flip_rate"] == 0.1
-    # The "flipped" field marks exactly the changed pairs.
     for clean, pair in zip(pairs, noisy, strict=True):
         assert pair["flipped"] == (clean["chosen"] != pair["chosen"])
 

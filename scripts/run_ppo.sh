@@ -15,7 +15,6 @@ RUN_NAME="ppo_judge_s${SEED}"  # must match make_run_name in src/train.py; used 
 cd "$(dirname "$0")/.."
 source .venv/bin/activate
 
-# 1. Be on lab-pc, with nothing uncommitted, on top of the latest main.
 if [ "$(git branch --show-current)" != "lab-pc" ]; then
     echo "Switch to the lab-pc branch first: git switch lab-pc" >&2
     exit 1
@@ -27,22 +26,17 @@ fi
 git fetch origin
 git rebase origin/main
 
-# 2. Unit tests, then check that our log-probs match generate() on this machine (KL validity).
 python -m pytest -q
 python -m scripts.check_generation  # exits non-zero on FAIL, which stops this script
 
-# 3. Base-model eval for comparison (only if it is not there yet).
 if [ ! -f results/base/eval_metrics.json ]; then
     python -m src.evaluate --policy lvwerra/gpt2-imdb --run_name base
 fi
 
-# 4. Train PPO against the judge, then evaluate on the 500 fixed prompts.
 python -m src.train --method ppo --seed "$SEED"
 
-# 5. Summary table (also written to results/summary.md).
 python -m scripts.summarize_results
 
-# 6. Commit and push the results.
 git add results/
 git commit -m "Results: ${RUN_NAME} (PPO with judge reward) on the lab PC"
 git push origin lab-pc

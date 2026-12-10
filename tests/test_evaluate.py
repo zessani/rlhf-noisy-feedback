@@ -1,5 +1,3 @@
-"""Unit tests for the degenerate-reply metric and the standardized score shift in src/evaluate.py."""
-
 import pytest
 
 from src.evaluate import degenerate_flags, is_degenerate, standardized_shift

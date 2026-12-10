@@ -1,15 +1,4 @@
-"""Sanity check: do our log-probs match the distribution we actually sample from?
-
-The KL estimate is only valid if response_logprobs() scores replies under the
-exact distribution generate() samples from. That fails if top-k/top-p is still
-on, if left-padded generation breaks position ids, or if the EOS mask differs.
-We compare, for a few prompts of different lengths, the log-prob of each
-sampled reply as reported by generate() against response_logprobs().
-generate() gets the same arguments as in eval (generation_kwargs), so a change
-to the shared sampling settings is caught here too.
-
-    python -m scripts.check_generation
-"""
+"""python -m scripts.check_generation: check response_logprobs() matches generate() (KL validity)."""
 
 import torch
 import torch.nn.functional as F
@@ -24,7 +13,6 @@ TOLERANCE = 1e-2  # nats per reply; fp32 noise is ~1e-4
 
 
 def main() -> None:
-    """Sample a reply per test prompt, compare both log-prob views, print PASS or FAIL."""
     cfg = load_config("configs/base.yaml")
     eval_cfg = cfg["eval"]
     device = get_device()
@@ -40,7 +28,7 @@ def main() -> None:
         return_dict_in_generate=True,
     )
     prompt_len = enc["input_ids"].shape[1]
-    new_tokens = out.sequences[:, prompt_len:]  # (B, R)
+    new_tokens = out.sequences[:, prompt_len:]
 
     # out.scores: R tensors of (B, V), the logits generate() sampled from (after processors).
     gen_logp = torch.stack([F.log_softmax(step.float(), dim=-1) for step in out.scores], dim=1)  # (B, R, V)

@@ -1,8 +1,4 @@
-"""Checks on the run configs: PPO and GRPO must differ only in the advantage and where the KL goes.
-
-The KL coefficient is not shared: PPO puts the KL in the reward (kl_coef), GRPO uses a
-separate KL loss term (kl_loss_coef), so the two numbers mean different things.
-"""
+"""PPO and GRPO configs must differ only in the advantage and where the KL goes."""
 
 from src.common import load_config
 
